@@ -25,7 +25,28 @@
 - **Safe to delete.** Right-click a card and confirm. Deleted tasks wait in the Deleted tab, so you can restore them.
 - **See your progress.** A weekly chart (Saturday to Friday) shows how many tasks you finished each day.
 - **Made to look good.** Rounded cards, soft shadows, light and dark themes, five accent colors, four font weights, adjustable size and opacity.
+- **Sub-tasks and daily habits.** Add small boxes under a task (like each prayer), make it repeat every day, and watch a year map fill up on your desktop.
+- **Analysis page.** Streaks, percentages, weak spots and what you missed, in your browser, offline.
 - **Private by design.** No account, no cloud, no telemetry. Your tasks stay in a small file on your PC.
+
+## Sub-tasks, daily habits and your year map
+
+| Sub-tasks and Repeat daily | Year map widget |
+|---|---|
+| <img src="assets/screenshot-subtasks.png" alt="A DeskTask card with sub-tasks ticked off and a progress bar" width="320"> | <img src="assets/screenshot-yearmap.png" alt="The year map desktop widget: one square for every day of the year" width="520"> |
+
+- **Sub-tasks (optional).** Turn on *Sub-tasks* in the add bar, or right-click a card, then type small steps like Fajr, Dhuhr, Asr, Maghrib and Isha. Tap a box to tick it. Normal tasks stay exactly as they were.
+- **Repeat daily.** The boxes reset every midnight. Drop a repeating card on the green check to finish it for today; the card stays.
+- **Year map widget.** One square for every day of the year, brighter the more you did, with your streak and yearly percentage. Drag it anywhere, resize it from its corner, double-click it to open the analysis.
+- **Analysis page.** Tray menu, *Analysis*: streaks, completion percentages (30 days, 90 days, this year, all time), best and worst weekday, a 12-week trend, each sub-task ranked by what you miss, the last 14 days, and plain-language insights. Opens in your browser, works offline.
+- **Reminders.** Right-click a card, *Reminder*: a notification at the times you choose, listing what is still left.
+- **Weekly goal.** Aim for a number of perfect days a week; the card shows your progress and the analysis page tracks the last 8 weeks.
+- **Resize any card.** Drag its right edge; double-click the edge to reset.
+- **Export and backup.** Tray menu, *Export history (CSV)* for a spreadsheet, or *Back up data* to copy everything.
+- **Six themes** (Light, Dark, Midnight, Forest, Sand, Rose), plus **Card width** and **Year map size** sliders in Customize.
+- **Cheers (optional, off by default).** A short motivating or funny line on repeating cards, in English or Egyptian Arabic.
+
+<img src="assets/screenshot-themes.png" alt="The same card in six themes" width="720">
 
 ## Screenshots
 

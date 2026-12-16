@@ -1,14 +1,14 @@
 """
 DeskTask - minimalist task cards that live on your desktop.
 
-Tray menu (right-click the icon):  Add task, Tasks, Customize, Start with Windows, Exit
+Tray menu (right-click the icon):  Add task, Tasks, Analysis, Year map widget, Customize, Start with Windows, Exit
 Hotkey:                            Ctrl+Alt+N  adds a task from anywhere
 Cards:                             drag anywhere; drop on the green check to complete;
                                    right-click a card to delete it (restorable from Tasks)
 """
 import tkinter as tk
 import tkinter.font as tkfont
-import atexit, collections, ctypes, faulthandler, json, re, shutil, threading, math, os, queue, sys, time, traceback, uuid
+import atexit, collections, csv, ctypes, faulthandler, json, re, subprocess, shutil, threading, math, os, queue, sys, time, traceback, uuid, zlib
 from ctypes import wintypes as W_
 from datetime import date, datetime, timedelta
 import winreg
@@ -32,7 +32,7 @@ def set_dpi_aware():
 set_dpi_aware()
 
 APP_NAME = "DeskTask"
-VERSION = "1.0.10"
+VERSION = "1.1.0"
 APPDATA = os.environ.get("APPDATA") or os.path.expanduser("~")
 DATA_DIR = os.path.join(APPDATA, "DeskTask")
 FILE = os.path.join(DATA_DIR, "data.json")
@@ -47,7 +47,19 @@ THEMES = {
                   sub="#8E8E93", sep="#E5E5EA", seg="#E3E3E8", seg_on="#FFFFFF", track="#E5E5EA"),
     "dark":  dict(card="#2C2C2E", text="#F2F2F7", border="#3A3A3C", bg="#1C1C1E", row="#2C2C2E",
                   sub="#98989D", sep="#3A3A3C", seg="#2C2C2E", seg_on="#636366", track="#48484A"),
+    "midnight": dict(card="#131C2E", text="#E6EDF7", border="#22304A", bg="#0B1220", row="#131C2E",
+                     sub="#8A9BB5", sep="#22304A", seg="#1A263B", seg_on="#2C3E5E", track="#2A3A57"),
+    "forest": dict(card="#17261D", text="#E4F2E8", border="#24382B", bg="#0F1A14", row="#17261D",
+                   sub="#86A592", sep="#24382B", seg="#1D3024", seg_on="#2F4A39", track="#2E4636"),
+    "sand":  dict(card="#FFFBF3", text="#3B3226", border="#E6DCCB", bg="#F4EEE3", row="#FFFBF3",
+                  sub="#9A8D7A", sep="#E6DCCB", seg="#E9DFCD", seg_on="#FFFBF3", track="#E6DCCB"),
+    "rose":  dict(card="#FFFFFF", text="#3A1F2A", border="#F1D9E0", bg="#FBEFF2", row="#FFFFFF",
+                  sub="#A8808F", sep="#F1D9E0", seg="#F5DFE6", seg_on="#FFFFFF", track="#F1D9E0"),
 }
+THEME_NAMES = {"light": "Light", "dark": "Dark", "midnight": "Midnight", "forest": "Forest",
+               "sand": "Sand", "rose": "Rose"}
+for _k, _t in THEMES.items():
+    _t["lit"] = _k in ("light", "sand", "rose")                 # a light theme (cards need a hairline)
 GREEN, RED = "#30D158", "#FF453A"
 SS = 4          # supersampling for cards (smooth edges and text)
 PANEL_SS = 3    # supersampling for the Tasks / Customize windows
@@ -56,11 +68,13 @@ PAD = 30        # shadow margin around windows (logical px)
 WEIGHTS = ("regular", "semibold", "bold", "extra")
 state = {"settings": {"theme": "light", "accent": "Blue", "size": 15,
                       "opacity": 95, "above": False, "weight": "semibold",
-                      "capitalize": False},
+                      "capitalize": False, "cheers": "off",
+                      "width": 300, "ymap": 9},
          "tasks": [],
          "history": {},                      # completed-per-day counts (survives deleting tasks)
          "removed": {},                      # deleted-per-day counts (tasks given up on)
-         "meta": {"tutorial_seen": False}}
+         "widgets": [],                      # year-map widgets pinned to the desktop
+         "meta": {"tutorial_seen": False, "day": ""}}
 
 # runtime globals (set in main)
 root = None
@@ -113,7 +127,7 @@ def task_items(task):
 def task_plain(task):
     """One-line version of a task, for the Tasks list and dialogs."""
     head = display_text(task["text"]).replace("\n", " ")
-    if task.get("kind") in ("bullets", "numbers"):
+    if task.get("kind") in ("bullets", "numbers", "checklist"):
         items = [display_text(i) for i in task_items(task)]
         if items:
             return head + " \u00b7 " + " \u00b7 ".join(items)
@@ -125,7 +139,7 @@ def now_iso():
 
 
 def theme():
-    return THEMES[state["settings"]["theme"]]
+    return THEMES.get(state["settings"]["theme"], THEMES["light"])
 
 
 def accent():
@@ -169,6 +183,8 @@ def load_state():
             state["settings"]["weight"] = "semibold" if st["bold"] else "regular"
         if state["settings"]["weight"] not in WEIGHTS:
             state["settings"]["weight"] = "semibold"
+        if state["settings"]["theme"] not in THEMES:
+            state["settings"]["theme"] = "light"
         tasks = []
         for t in data.get("tasks", []):
             if isinstance(t, dict) and "id" in t and "text" in t:
@@ -176,7 +192,7 @@ def load_state():
                 t.setdefault("created", now_iso())
                 t.setdefault("x", None)
                 t.setdefault("y", None)
-                if t.get("kind") in ("bullets", "numbers") and "items" not in t:     # 1.0.7 lists
+                if t.get("kind") in ("bullets", "numbers", "checklist") and "items" not in t:   # 1.0.7 lists
                     lines = [ln for ln in str(t["text"]).split("\n") if ln.strip()]
                     t["text"], t["items"] = (lines[0] if lines else "List"), lines[1:]
                 tasks.append(t)
@@ -192,6 +208,10 @@ def load_state():
         state["removed"] = ({str(k): int(v) for k, v in rem.items() if isinstance(v, (int, float))}
                             if isinstance(rem, dict) else {})
         state["meta"]["tutorial_seen"] = bool(data.get("meta", {}).get("tutorial_seen", False))
+        state["meta"]["day"] = str(data.get("meta", {}).get("day", ""))
+        ids = {t["id"] for t in tasks}
+        state["widgets"] = [w for w in data.get("widgets", [])
+                            if isinstance(w, dict) and w.get("id") and w.get("task") in ids]
         return True
     return False
 
@@ -249,9 +269,244 @@ def today_count():
     return int(state["history"].get(date.today().isoformat(), 0))
 
 
+# ================================================================== checklists, repeating tasks, daily log
+# A task can be a "checklist" (small boxes under a headline, like each prayer) and/or repeat daily.
+# A repeating task resets its boxes every midnight. Every tick is written to task["log"]:
+#     task["log"][day] = [names ticked that day, every box that existed that day]
+# The year map and the analysis page are drawn from that log.
+LIST_KINDS = ("bullets", "numbers")
+DONE_TODAY = "Done today"
+
+
+def today_str():
+    return date.today().isoformat()
+
+
+def is_checklist(task):
+    return task.get("kind") == "checklist"
+
+
+def is_repeat(task):
+    return bool(task.get("repeat"))
+
+
+def subs_of(task):
+    """The small boxes on a card: a checklist's items, or a single box for a plain repeating task."""
+    if is_checklist(task):
+        return task_items(task)
+    if is_repeat(task) and task.get("kind") not in LIST_KINDS:
+        return [DONE_TODAY]
+    return []
+
+
+def sub_state(task):
+    """(boxes, number ticked) for today."""
+    subs = subs_of(task)
+    chk = task.get("checked", [])
+    return subs, sum(1 for n in subs if n in chk)
+
+
+def log_today(task):
+    """Writes today's ticks of a repeating task to its log, and keeps the weekly chart in step."""
+    if not is_repeat(task):
+        return
+    subs, n = sub_state(task)
+    if not subs:
+        return
+    today = today_str()
+    chk = task.get("checked", [])
+    task.setdefault("log", {})[today] = [[s for s in subs if s in chk], list(subs)]
+    task["day"] = today
+    full = n == len(subs)
+    if full and task.get("counted") != today:                  # a perfect day counts as one completed task
+        bump_history(now_iso(), 1)
+        task["counted"] = today
+    elif not full and task.get("counted") == today:
+        bump_history(now_iso(), -1)
+        task["counted"] = ""
+    goal = task.get("goal")
+    if full and goal and week_perfect(task) >= goal and task.get("goal_hit") != week_start().isoformat():
+        task["goal_hit"] = week_start().isoformat()                 # once per week
+        notify("Weekly goal reached", f"{display_text(task['text'])}: {goal} perfect days this week")
+
+
+def roll_day(task):
+    """New day: a repeating task starts again with empty boxes. True if something changed."""
+    if is_repeat(task) and task.get("day") != today_str():
+        task["checked"] = []
+        task["day"] = today_str()
+        return True
+    return False
+
+
+def start_repeat(task):
+    task["repeat"] = True
+    task["since"] = task.get("since") or today_str()
+    task["day"] = today_str()
+    task["checked"] = [n for n in task.get("checked", []) if n in subs_of(task)]
+    log_today(task)
+
+
+def toggle_sub(task, i):
+    subs = subs_of(task)
+    if not 0 <= i < len(subs):
+        return
+    chk = task.setdefault("checked", [])
+    if subs[i] in chk:
+        chk.remove(subs[i])
+    else:
+        chk.append(subs[i])
+    log_today(task)
+    after_tick(task)
+
+
+def card_width(task):
+    """A card's own width if you dragged its edge, otherwise the default from Customize."""
+    return int(task.get("w") or state["settings"]["width"])
+
+
+def week_perfect(task, today=None):
+    """Perfect days so far in the current week (Saturday to Friday)."""
+    today = today or date.today()
+    start = week_start(today)
+    days = [start + timedelta(days=i) for i in range(7)]
+    return sum(1 for d in days if d <= today and day_fraction(task, d.isoformat()) >= 1)
+
+
+def cycle_goal(task):
+    """Right-click menu: weekly goal off -> 1 -> 2 ... 7 -> off (perfect days per week)."""
+    if not is_repeat(task):
+        set_repeat(task)
+    nxt = (task.get("goal") or 0) + 1
+    if nxt > 7:
+        task.pop("goal", None)
+    else:
+        task["goal"] = nxt
+    c = cards.get(task["id"])
+    if c:
+        c.draw()
+    save()
+    refresh_all()
+
+
+def parse_times(text):
+    """'5:10, 13.30 pm' -> ['05:10', '13:30'] (24-hour, sorted, no repeats)."""
+    out = set()
+    for h, m, ap in re.findall(r"(\d{1,2})[:.](\d{2})\s*([ap]m)?", str(text).lower()):
+        h, m = int(h), int(m)
+        if ap == "pm" and h < 12:
+            h += 12
+        if ap == "am" and h == 12:
+            h = 0
+        if 0 <= h < 24 and 0 <= m < 60:
+            out.add(f"{h:02d}:{m:02d}")
+    return sorted(out)
+
+
+def set_reminders(task, text):
+    times = parse_times(text)
+    if times:
+        task["remind"] = times
+    else:
+        task.pop("remind", None)
+    task.pop("fired", None)
+    save()
+    refresh_all()
+
+
+def check_reminders(now=None):
+    """Fires a notification for every reminder whose time has come (within the last 5 minutes).
+    Returns the titles it notified about."""
+    now, fired_now, changed = now or datetime.now(), [], False
+    today = now.date().isoformat()
+    for t in tasks_with("active"):
+        times = t.get("remind")
+        if not times:
+            continue
+        if t.get("fired", {}).get("day") != today:
+            t["fired"], changed = {"day": today, "t": []}, True
+        for hm in times:
+            h, m = int(hm[:2]), int(hm[3:])
+            due = now.replace(hour=h, minute=m, second=0, microsecond=0)
+            if hm in t["fired"]["t"] or not (due <= now <= due + timedelta(minutes=5)):
+                continue
+            t["fired"]["t"].append(hm)
+            changed = True
+            subs, n = sub_state(t)
+            if is_repeat(t) and subs and n == len(subs):          # everything is already ticked today
+                continue
+            left = [x for x in subs if x not in t.get("checked", []) and x != DONE_TODAY]
+            msg = (", ".join(left[:5]) + " left") if left and is_checklist(t) else "It's time."
+            notify(display_text(t["text"]), msg)
+            fired_now.append(display_text(t["text"]))
+    if changed:
+        save()
+    return fired_now
+
+
+def reminder_tick():
+    try:
+        check_reminders()
+    except Exception:
+        log_exc()
+    root.after(20000, reminder_tick)
+
+
+def complete_today(task):
+    """Dropping a repeating card on the green check: every box is ticked for today."""
+    task["checked"] = list(subs_of(task))
+    log_today(task)
+    after_tick(task)
+
+
+def after_tick(task):
+    c = cards.get(task["id"])
+    if c:
+        c.draw()
+    save()
+    refresh_all()
+    refresh_widgets()
+
+
+def set_repeat(task):
+    """Right-click menu: repeat every day on/off. History is always kept."""
+    if is_repeat(task):
+        task.pop("repeat", None)
+        task.pop("checked", None)
+    else:
+        if task.get("kind") in LIST_KINDS:                    # a bullet list becomes a checklist
+            task["kind"] = "checklist"
+        start_repeat(task)
+    refit_card(task)
+    save()
+    refresh_all()
+    refresh_widgets()
+
+
+def day_tick():
+    """Every few seconds: at midnight every repeating task starts a fresh day."""
+    try:
+        if state["meta"].get("day") != today_str():
+            state["meta"]["day"] = today_str()
+            changed = False
+            for t in tasks_with("active"):
+                if roll_day(t):
+                    changed = True
+                    c = cards.get(t["id"])
+                    if c:
+                        c.draw()
+            save()
+            if changed:
+                refresh_all()
+            refresh_widgets()
+    except Exception:
+        log_exc()
+    root.after(15000, day_tick)
+
+
 def card_rect(task):
     c = cards.get(task["id"])
-    w, h = (c.w - 2 * c.pad, c.h - 2 * c.pad) if c else (px(300), px(60))
+    w, h = (c.w - 2 * c.pad, c.h - 2 * c.pad) if c else (px(state["settings"]["width"]), px(60))
     return (task["x"], task["y"], w, h)
 
 
@@ -265,7 +520,7 @@ def overlap_fraction(a, b):
 
 def free_slot(taken, size=None):
     """First position on the desktop where a card would not cover any rectangle in `taken`."""
-    w, h = size or (px(300), px(60))
+    w, h = size or (px(state["settings"]["width"]), px(60))
     left, top, right, bottom = work_area(0, 0)
     step, col_w = px(72), px(320)
     rows = max(1, (bottom - top - px(160) - px(40)) // step)
@@ -418,12 +673,22 @@ def set_kind(task, kind):
     if old == kind:                                        # back to a normal task: the items are removed
         task.pop("kind", None)
         task.pop("items", None)
+        task.pop("checked", None)
+        if is_repeat(task):
+            start_repeat(task)                             # still repeats, now with a single box
         refit_card(task)
         save()
         refresh_all()
+        refresh_widgets()
         return
     task["kind"] = kind
     task.setdefault("items", [])
+    if kind in LIST_KINDS:                                 # plain lists do not repeat
+        task.pop("repeat", None)
+        task.pop("checked", None)
+    elif is_repeat(task):
+        task["checked"] = []
+        log_today(task)
     refit_card(task)
     save()
     refresh_all()
@@ -527,15 +792,23 @@ def separate_overlaps():
     save()
 
 
-def add_task(text):
+def add_task(text, checklist=False, repeat=False):
     text = text.strip()[:300]
     x, y = next_pos()
     task = {"id": uuid.uuid4().hex, "text": text, "status": "active",
             "created": now_iso(), "x": x, "y": y}
+    if checklist:
+        task["kind"], task["items"] = "checklist", []
+    if repeat:
+        start_repeat(task)
     state["tasks"].append(task)
     cards[task["id"]] = Card(task)
     save()
     refresh_all()
+    refresh_widgets()
+    if checklist:                                          # type the sub-tasks right away
+        root.after(150, lambda: ListEditor(task) if task["id"] in cards else None)
+    return task
 
 
 def complete_task(task):
@@ -939,6 +1212,51 @@ def icon_numbers(g, cx, cy, s, color, w=1.8):
         g.line([(cx - .08 * s, y), (cx + .42 * s, y)], w, color)
 
 
+def icon_boxes(g, cx, cy, s, color, w=1.8):
+    for k in (-1, 0, 1):
+        y = cy + k * .34 * s
+        g.rrect(cx - .46 * s, y - .12 * s, .24 * s, .24 * s, 2, outline=color, bw=w * .8)
+        g.line([(cx - .06 * s, y), (cx + .44 * s, y)], w, color)
+
+
+def icon_repeat(g, cx, cy, s, color, w=1.9):
+    r = .34 * s
+    for a0 in (-60, 120):
+        pts = [(cx + r * math.cos(math.radians(a)), cy + r * math.sin(math.radians(a)))
+               for a in range(a0, a0 + 141, 10)]
+        g.line(pts, w, color)
+        tip, prev = pts[-1], pts[-2]
+        dx, dy = tip[0] - prev[0], tip[1] - prev[1]
+        n = math.hypot(dx, dy) or 1
+        dx, dy = dx / n, dy / n
+        for sg in (1, -1):
+            ang = math.radians(145 * sg)
+            rx, ry = dx * math.cos(ang) - dy * math.sin(ang), dx * math.sin(ang) + dy * math.cos(ang)
+            g.line([tip, (tip[0] + rx * .24 * s, tip[1] + ry * .24 * s)], w, color)
+
+
+def icon_bell(g, cx, cy, s, color, w=1.8):
+    top, bot = cy - .38 * s, cy + .2 * s
+    g.line([(cx - .34 * s, bot), (cx - .26 * s, bot - .1 * s), (cx - .22 * s, cy - .1 * s),
+            (cx - .12 * s, top + .06 * s), (cx, top), (cx + .12 * s, top + .06 * s),
+            (cx + .22 * s, cy - .1 * s), (cx + .26 * s, bot - .1 * s), (cx + .34 * s, bot),
+            (cx - .34 * s, bot)], w, color)
+    g.line([(cx - .1 * s, bot + .14 * s), (cx + .1 * s, bot + .14 * s)], w, color)
+
+
+def icon_target(g, cx, cy, s, color, w=1.8):
+    g.circle(cx, cy, .44 * s, outline=color, bw=w)
+    g.circle(cx, cy, .22 * s, outline=color, bw=w)
+    g.circle(cx, cy, .06 * s, fill=color)
+
+
+def icon_grid(g, cx, cy, s, color, w=1.8):
+    for i in (-1, 0, 1):
+        for j in (-1, 0, 1):
+            g.rrect(cx + i * .34 * s - .11 * s, cy + j * .34 * s - .11 * s, .22 * s, .22 * s, 1.5,
+                    fill=color if (i + j) % 2 == 0 else mix(color, "#FFFFFF", .45))
+
+
 # ---- UI building blocks
 def seg_control(g, th, x, y, w, h, labels, sel, cbs):
     g.rrect(x, y, w, h, 10, fill=th["seg"])
@@ -948,7 +1266,7 @@ def seg_control(g, th, x, y, w, h, labels, sel, cbs):
         sx = x + 2 + i * sw
         if i == sel:
             g.rrect(sx, y + 2, sw, h - 4, 8, fill=th["seg_on"],
-                    outline=th["sep"] if state["settings"]["theme"] == "light" else None)
+                    outline=th["sep"] if th["lit"] else None)
         g.text_fit(sx + sw / 2, y + h / 2, label, 13 if n <= 3 else 12, th["text"] if i == sel else th["sub"],
                    bold=(i == sel), anchor="mm", maxw=sw - 8)
         g.hit(sx, y, sw, h, "click", cbs[i])
@@ -964,7 +1282,7 @@ def slider(g, th, x, y, w, value, lo, hi, key):
     frac = (value - lo) / (hi - lo)
     g.rrect(x, y - 2, w, 4, 2, fill=th["track"])
     g.rrect(x, y - 2, max(4, w * frac), 4, 2, fill=accent())
-    g.circle(x + w * frac, y, 11, fill="#FFFFFF", outline=th["sep"] if th is THEMES["light"] else None)
+    g.circle(x + w * frac, y, 11, fill="#FFFFFF", outline=th["sep"] if th["lit"] else None)
     ox = g.ox
 
     def cb(lx, final):
@@ -991,6 +1309,17 @@ def set_setting(key, value, final=True):
         if key == "above":
             _layer["lifted"].clear()
             apply_layers()
+        if key == "width":                                 # wider cards must stay on screen and apart
+            for t in state["tasks"]:
+                t.pop("w", None)
+            for t in tasks_with("active"):
+                refit_card(t)
+        if key == "ymap":
+            for c in cards.values():
+                if isinstance(c, YearWidget):
+                    x, y = c.clamp(c.rec["x"], c.rec["y"])
+                    c.rec["x"], c.rec["y"] = x, y
+                    c.move(x - c.pad, y - c.pad)
     if final:
         save()
         if key == "accent" and icon is not None:
@@ -1452,13 +1781,150 @@ class Card(Layered):
         cw, ch = self.w - 2 * self.pad, self.h - 2 * self.pad
         return (min(max(x, vx), vx + vw - cw), min(max(y, vy), vy + vh - ch))
 
+    def edge_handle(self, d, pad, cw, ch, th):
+        """A faint grip on the right edge: drag it to make this card wider or narrower."""
+        mid, col = pad + ch // 2, mix(th["sub"], th["card"], .32)
+        d.rounded_rectangle((pad + cw - px(6), mid - px(11), pad + cw - px(4), mid + px(11)), radius=px(1), fill=col)
+
+    def resize_tick(self):
+        if not (user32.GetAsyncKeyState(0x01) & 0x8000):
+            refit_card(self.task)
+            save()
+            return
+        new = min(700, max(200, round(self.rw + (cursor()[0] - self.rx) / S)))
+        if new != card_width(self.task):
+            self.task["w"] = new
+            self.draw()
+        root.after(16, self.resize_tick)
+
+    def box_at(self, cx, cy):
+        """Index of the small box (or its label) under screen point (cx, cy), else None."""
+        for x0, y0, x1, y1, i in self.hits:
+            if x0 <= cx - self.x <= x1 and y0 <= cy - self.y <= y1:
+                return i
+        return None
+
+    def draw_boxes(self):
+        """A checklist / repeating card: headline, a small box per sub-task, a progress bar."""
+        s = state["settings"]
+        th, acc, task = theme(), accent(), self.task
+        f = load_font(round(s["size"] * S), s["weight"])
+        asc, desc = f.getmetrics()
+        lh = int((asc + desc) * 1.12)
+        hf = load_font(round(s["size"] * 1.32 * S), ui_weight(True))
+        ha, hd = hf.getmetrics()
+        hlh = int((ha + hd) * 1.1)
+        sf = load_font(round(max(10, s["size"] * 0.78) * S), "regular")
+        sa, sd = sf.getmetrics()
+        cw, hp, vp, radius, box = px(card_width(task)), px(18), px(16), px(18), px(18)
+        subs, n_done = sub_state(task)
+        chk = set(task.get("checked", []))
+        repeat, full = is_repeat(task), n_done == len(subs)
+        label = "Daily"
+        if repeat and task.get("goal"):
+            label = f"Daily \u00b7 {week_perfect(task)}/{task['goal']}"
+        pill = int(sf.getlength(label)) + px(18) if repeat else 0
+        head = (wrap(display_text(task["text"]), hf, cw - 2 * hp - (pill + px(10) if repeat else 0)) or [""])[:3]
+        tx = hp + box + px(12)
+        rows = []                                                   # (lines, height)
+        for name in subs:
+            lines = (wrap(display_text(name) if name != DONE_TODAY else name, f, cw - tx - hp) or [""])[:3]
+            rows.append((lines, max(box, len(lines) * lh)))
+        gap = px(9)
+        total = (len(head) * hlh + px(10) + sum(h for _l, h in rows) + gap * max(0, len(rows) - 1)
+                 + px(14) + px(6) + px(6) + sa + sd)
+        ch = 2 * vp + total
+        big, pad, W, H = make_card_base(cw, ch, radius, th)
+        bd = ImageDraw.Draw(big)
+        y = pad + vp
+        head_y = y
+        y += len(head) * hlh + px(10)
+        rule_y = y - px(5)
+        pos = []                                                    # (y, height) of each row
+        for lines, h in rows:
+            pos.append((y, h))
+            y += h + gap
+        y += px(14) - gap
+        bar_y = y
+        self.hits = []
+        for (ry, rh), name in zip(pos, subs):                       # the boxes, drawn supersampled
+            ticked = name in chk
+            by0 = ry + (lh - box) // 2 + px(1)
+            x0 = pad + hp
+            if ticked:
+                bd.rounded_rectangle((x0 * SS, by0 * SS, (x0 + box) * SS - 1, (by0 + box) * SS - 1),
+                                     radius=px(5) * SS, fill=GREEN)
+                pts = [(x0 + box * .26, by0 + box * .53), (x0 + box * .44, by0 + box * .72),
+                       (x0 + box * .76, by0 + box * .30)]
+                bd.line([(a * SS, b * SS) for a, b in pts], fill="#FFFFFF", width=max(2, int(px(2.2) * SS)),
+                        joint="curve")
+                for a, b in (pts[0], pts[-1]):
+                    r = max(1, int(px(2.2) * SS / 2))
+                    bd.ellipse((a * SS - r, b * SS - r, a * SS + r, b * SS + r), fill="#FFFFFF")
+            else:
+                bd.rounded_rectangle((x0 * SS, by0 * SS, (x0 + box) * SS - 1, (by0 + box) * SS - 1),
+                                     radius=px(5) * SS, outline=mix(th["sub"], th["card"], .6),
+                                     width=max(SS, int(px(1.6) * SS)))
+        # progress bar
+        bh = px(6)
+        bd.rounded_rectangle((( pad + hp) * SS, bar_y * SS, (pad + cw - hp) * SS - 1, (bar_y + bh) * SS - 1),
+                             radius=bh * SS // 2, fill=th["track"])
+        if n_done:
+            wfill = max(bh, int((cw - 2 * hp) * n_done / len(subs)))
+            bd.rounded_rectangle(((pad + hp) * SS, bar_y * SS, (pad + hp + wfill) * SS - 1, (bar_y + bh) * SS - 1),
+                                 radius=bh * SS // 2, fill=GREEN if full else acc)
+        if repeat:                                                  # the "Daily" pill
+            px0, py0 = pad + cw - hp - pill, head_y + (hlh - px(22)) // 2 + px(1)
+            bd.rounded_rectangle((px0 * SS, py0 * SS, (px0 + pill) * SS - 1, (py0 + px(22)) * SS - 1),
+                                 radius=px(11) * SS, fill=mix(acc, th["card"], .16))
+        body = big.resize((W, H), Image.LANCZOS)
+        d = ImageDraw.Draw(body)
+        self.edge_handle(d, pad, cw, ch, th)
+        for i, line in enumerate(head):
+            d.text((pad + hp, head_y + i * hlh), line, font=hf, fill=th["text"])
+        if repeat:
+            d.text((px0 + pill / 2, py0 + px(11)), label, font=sf, fill=acc, anchor="mm")
+        d.line((pad + hp, pad + rule_y - pad, pad + cw - hp, pad + rule_y - pad), fill=th["border"], width=1)
+        for (lines, h), (ry, _h), name in zip(rows, pos, subs):
+            ticked = name in chk
+            col = mix(th["sub"], th["card"], .85) if ticked else th["text"]
+            for k, line in enumerate(lines):
+                d.text((pad + tx, ry + k * lh), line, font=f, fill=col)
+                if ticked and line:
+                    sy = ry + k * lh + int(asc * 0.62)
+                    d.line((pad + tx, sy, pad + tx + int(f.getlength(line)), sy), fill=col, width=max(1, px(1.4)))
+        for (ry, rh), i in zip(pos, range(len(subs))):
+            self.hits.append((pad + hp - px(4), ry - px(4), pad + cw - hp + px(4), ry + rh + px(4), i))
+        fy = bar_y + bh + px(6)
+        count = f"{n_done}/{len(subs)}"
+        ch_msg = cheer_for(task, n_done, len(subs))
+        d.text((pad + hp, fy), count, font=sf, fill=GREEN if full else th["sub"])
+        room = cw - 2 * hp - sf.getlength(count) - px(14)
+        if ch_msg:                                                 # a short cheer, right-aligned
+            lang, msg = ch_msg
+            if lang == "ar":
+                cf, shown = arabic_font(round(max(10, s["size"] * 0.78) * S)), ar_shape(msg)
+            else:
+                cf, shown = sf, msg
+            if cf.getlength(shown) <= room:
+                d.text((pad + cw - hp, fy), shown, font=cf, fill=GREEN if full else th["sub"], anchor="ra")
+        else:
+            right = "resets at midnight" if repeat else ("drop it on the check" if full else "")
+            if right and sf.getlength(right) <= room:
+                d.text((pad + cw - hp, fy), right, font=sf, fill=th["sub"], anchor="ra")
+        self.alpha = int(255 * s["opacity"] / 100)
+        self.set_image(compose_shadow(body, pad, cw, ch, radius))
+
     def draw(self):
+        self.hits = []
+        if subs_of(self.task):
+            return self.draw_boxes()
         s = state["settings"]
         th, acc = theme(), accent()
         f = load_font(round(s["size"] * S), s["weight"])
         asc, desc = f.getmetrics()
         lh = int((asc + desc) * 1.12)
-        cw, hp, vp, dot, radius = px(300), px(18), px(16), px(8), px(18)
+        cw, hp, vp, dot, radius = px(card_width(self.task)), px(18), px(16), px(8), px(18)
         kind = self.task.get("kind", "task")
         is_list = kind in ("bullets", "numbers")
         tx = hp if is_list else hp + dot + px(12)
@@ -1503,6 +1969,7 @@ class Card(Layered):
                 bd.ellipse(((cx - rad) * SS, (cy - rad) * SS, (cx + rad) * SS, (cy + rad) * SS), fill=acc)
         body = big.resize((W, H), Image.LANCZOS)
         d = ImageDraw.Draw(body)
+        self.edge_handle(d, pad, cw, ch, th)
         if marks:                                            # thin rule between headline and items
             ry = ys[marks[0][0]] - px(5)
             d.line((pad + tx, ry, pad + cw - hp, ry), fill=th["border"], width=1)
@@ -1524,6 +1991,18 @@ class Card(Layered):
         self.sx, self.sy = cursor()
         self.ox, self.oy = self.x, self.y
         self.dragging = False
+        if self.task.get("status") == "active" and self.sx >= self.x + self.w - self.pad - px(11):
+            now = time.time()                                  # the right edge: drag to resize
+            if now - getattr(self, "last_edge", 0.0) < 0.45:   # double-click it: back to the default width
+                self.last_edge = 0.0
+                if self.task.pop("w", None):
+                    refit_card(self.task)
+                    save()
+                return
+            self.last_edge = now
+            self.rx, self.rw = self.sx, card_width(self.task)
+            self.resize_tick()
+            return
         self.tick()
 
     def tick(self):
@@ -1544,6 +2023,11 @@ class Card(Layered):
 
     def release(self):
         if not self.dragging:                              # a plain click: two of them edit the card
+            i = self.box_at(*cursor())
+            if i is not None and not card_menu:            # a click on a small box ticks it
+                self.last_click = 0.0
+                toggle_sub(self.task, i)
+                return
             now = time.time()
             if now - self.last_click < 0.45 and not card_menu:
                 self.last_click = 0.0
@@ -1554,7 +2038,11 @@ class Card(Layered):
         self.dragging = False
         inside = target.contains(*cursor())
         apply_layers()                                     # the dragged card goes back to its layer
-        if inside:
+        if inside and is_repeat(self.task):                # repeating: done for today, the card stays
+            target.drop()
+            self.move(self.task["x"] - self.pad, self.task["y"] - self.pad)
+            complete_today(self.task)
+        elif inside:
             target.drop()
             complete_task(self.task)
         else:
@@ -1565,7 +2053,7 @@ class Card(Layered):
             save()
 
     def edit(self):
-        if self.task.get("kind") in ("bullets", "numbers"):
+        if self.task.get("kind") in ("bullets", "numbers", "checklist"):
             ListEditor(self.task)
         else:
             add_dialog(edit_task=self.task)
@@ -1672,17 +2160,23 @@ class Panel(Layered):
 
 
 class CustomizePanel(Panel):
-    key, bw, bh = "customize", 360, 632
+    key, bw, bh = "customize", 360, 840
 
     def draw(self, g, th):
         s = state["settings"]
         self.header(g, th, "Customize")
 
         section_label(g, th, 26, 76, "Appearance")
-        seg_control(g, th, 20, 94, 320, 36, ["Light", "Dark"], 0 if s["theme"] == "light" else 1,
-                    [lambda: set_setting("theme", "light"), lambda: set_setting("theme", "dark")])
+        for i, (key, name) in enumerate(THEME_NAMES.items()):
+            t2, cx, cy = THEMES[key], 46 + i * 53.6, 106
+            if s["theme"] == key:
+                g.circle(cx, cy, 21, outline=accent(), bw=2)
+            g.circle(cx, cy, 17, fill=t2["bg"], outline=th["sep"])
+            g.circle(cx, cy, 9, fill=t2["card"], outline=t2["sep"])
+            g.hit(cx - 22, cy - 22, 44, 44, "click", lambda k=key: set_setting("theme", k))
+        g.text(180, 138, THEME_NAMES.get(s["theme"], "Light"), 11.5, th["sub"], bold=True, anchor="mm")
 
-        section_label(g, th, 26, 158, "Accent")
+        section_label(g, th, 26, 160, "Accent")
         for i, (name, col) in enumerate(ACCENTS.items()):
             cx, cy = 52 + i * 64, 194
             if s["accent"] == name:
@@ -1712,9 +2206,24 @@ class CustomizePanel(Panel):
         g.text_fit(36, 538, "Start with Windows", 14.5, th["text"], maxw=212)
         switch(g, th, 260, 524, startup_enabled(), toggle_startup)
 
-        g.rrect(20, 572, 320, 40, 14, fill=mix(RED, th["bg"], .14))
-        g.text_fit(180, 592, "Clear progress\u2026", 14.5, RED, bold=True, anchor="mm", maxw=290)
-        g.hit(20, 572, 320, 40, "click", lambda: ConfirmPanel(
+        section_label(g, th, 26, 590, "Cheers")
+        modes = [("off", "Off"), ("en", "English"), ("ar", "Arabic"), ("both", "Both")]
+        cur = s.get("cheers", "off")
+        seg_control(g, th, 20, 608, 320, 34, [m[1] for m in modes],
+                    [m[0] for m in modes].index(cur) if cur in dict(modes) else 0,
+                    [lambda k=m[0]: set_setting("cheers", k) for m in modes])
+
+        section_label(g, th, 26, 668, "Card width")
+        g.text(340, 668, str(s["width"]), 12, th["sub"], anchor="rm")
+        slider(g, th, 24, 694, 312, s["width"], 220, 520, "width")
+
+        section_label(g, th, 26, 728, "Year map size")
+        g.text(340, 728, str(s["ymap"]), 12, th["sub"], anchor="rm")
+        slider(g, th, 24, 754, 312, s["ymap"], 3, 24, "ymap")
+
+        g.rrect(20, 782, 320, 40, 14, fill=mix(RED, th["bg"], .14))
+        g.text_fit(180, 802, "Clear progress\u2026", 14.5, RED, bold=True, anchor="mm", maxw=290)
+        g.hit(20, 782, 320, 40, "click", lambda: ConfirmPanel(
             title="Clear all progress?",
             lines=["Resets your weekly chart and empties the Done list.", "Your current tasks are kept."],
             label="Clear", action=clear_progress))
@@ -1821,9 +2330,724 @@ class TasksPanel(Panel):
             g.rrect(366, ty, 4, thumb, 2, fill=th["track"])
 
 
+# ================================================================== cheers (motivation and jokes, English and Arabic)
+CHEERS = {
+    "start": {
+        "en": ["Fresh day. Fresh boxes.", "Start with the easy one.", "Just one box. Go.",
+               "Your future self says hi.", "Boxes won't tick themselves.", "Tiny box, zero excuses."],
+        "ar": ["يلا يا بطل، نبدأ", "ابدأ بأسهل واحدة وخلاص", "يلا بينا، المربعات مستنياك", "ولا تفكر كتير، ابدأ وخلاص", "النهارده يوم جديد، استغله", "مفيش حجة، المربع صغير!"],
+    },
+    "mid": {
+        "en": ["Good pace. Keep rolling.", "Halfway there. Don't stop.", "Look at you go.",
+               "Small steps still count.", "The boxes are getting nervous.", "Keep going, champ."],
+        "ar": ["حلو أوي، كمل", "قربت تخلص، متقفش دلوقتي", "شغل عالي يا وحش", "نص الطريق خلص", "المربعات بدأت تخاف منك", "كمل يا بطل، إنت قدها"],
+    },
+    "full": {
+        "en": ["Perfect day. Take a bow.", "All done. Be proud.", "Boxes: defeated.",
+               "Nailed it. Snack time.", "Legend behavior.", "Done. The couch awaits."],
+        "ar": ["تمام يا بطل، يوم كامل!", "ما شاء الله عليك، خلصتها", "المربعات استسلمت خلاص", "إنت وحش بجد، ارتاح بقى", "يوم مثالي، فخورين بيك", "خلصت! تستاهل كوباية شاي"],
+    },
+}
+CHEER_MODES = ("both", "en", "ar", "off")
+_AR_FORMS = {}
+_AR_FONT = {}
+
+
+def _ar_tables():
+    """Letter forms (isolated / final / initial / medial) from Python's own Unicode tables."""
+    import unicodedata
+    for cp in list(range(0xFB50, 0xFE00)) + list(range(0xFE70, 0xFF00)):
+        dec = unicodedata.decomposition(chr(cp)).split()
+        if len(dec) == 2 and dec[0] in ("<isolated>", "<final>", "<initial>", "<medial>"):
+            kind = dec[0][1:5]                                   # isol / fina / init / medi
+            _AR_FORMS.setdefault(chr(int(dec[1], 16)), {})[kind] = chr(cp)
+        elif (len(dec) == 3 and dec[0] in ("<isolated>", "<final>") and dec[1] == "0644"
+              and dec[2] in ("0622", "0623", "0625", "0627")):                           # lam + alef only
+            _AR_FORMS.setdefault((chr(0x644), chr(int(dec[2], 16))), {})[dec[0][1:5]] = chr(cp)
+
+
+def ar_shape(text):
+    """Joins Arabic letters and reverses the line, so Pillow (which has no Arabic engine here) draws it
+    correctly from left to right. Works for plain Arabic with punctuation, which is all the cheers use."""
+    if not _AR_FORMS:
+        _ar_tables()
+    out, i, n = [], 0, len(text)
+
+    def dual(c):
+        return c in _AR_FORMS and "init" in _AR_FORMS[c]
+
+    def joinable(c):
+        return c in _AR_FORMS and "fina" in _AR_FORMS[c]
+
+    while i < n:
+        c = text[i]
+        prev = text[i - 1] if i else ""
+        joins_prev = bool(prev) and dual(prev) and joinable(c)
+        if c == "\u0644" and i + 1 < n and (c, text[i + 1]) in _AR_FORMS:          # lam-alef ligature
+            f = _AR_FORMS[(c, text[i + 1])]
+            out.append(f["fina"] if joins_prev and "fina" in f else f["isol"])
+            i += 2
+            continue
+        f = _AR_FORMS.get(c)
+        if not f:
+            out.append(c)
+        else:
+            nxt = text[i + 1] if i + 1 < n else ""
+            joins_next = dual(c) and joinable(nxt) and not (c == "\u0644" and (c, nxt) in _AR_FORMS)
+            kind = ("medi" if joins_prev and joins_next else "fina" if joins_prev
+                    else "init" if joins_next else "isol")
+            out.append(f.get(kind) or f.get("isol") or c)
+        i += 1
+    return "".join(reversed(out))
+
+
+def arabic_font(size):
+    """A font that has Arabic letters (the app's usual font may not)."""
+    key = int(size)
+    if key not in _AR_FONT:
+        font = None
+        for name in ("segoeui.ttf", "tahoma.ttf", "arial.ttf"):
+            try:
+                font = ImageFont.truetype(os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts", name), key)
+                break
+            except Exception:
+                continue
+        _AR_FONT[key] = font or ImageFont.load_default()
+    return _AR_FONT[key]
+
+
+def cheer_for(task, done, total):
+    """(language, text) of today's message for a card, or None. Stable for the whole day and state."""
+    mode = state["settings"].get("cheers", "off")
+    if mode not in CHEER_MODES or mode == "off" or not total:
+        return None
+    bucket = "full" if done >= total else ("start" if done == 0 else "mid")
+    langs = ("en", "ar") if mode == "both" else (mode,)
+    pool = [(lang, m) for lang in langs for m in CHEERS[bucket][lang]]
+    return pool[zlib.crc32(f"{task['id']}{today_str()}{bucket}".encode()) % len(pool)]
+
+
+# ================================================================== year map widget (one square per day)
+MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+
+
+def task_by_id(tid):
+    return next((t for t in state["tasks"] if t["id"] == tid), None)
+
+
+def day_fraction(task, day):
+    """Share of the boxes ticked on a day (0..1). Days with no log count as 0."""
+    e = task.get("log", {}).get(day)
+    return len(e[0]) / len(e[1]) if e and e[1] else 0.0
+
+
+def year_stats(task, today=None):
+    """(current streak, best streak, share of days done this year, perfect days, active days)."""
+    today = today or date.today()
+    log = task.get("log", {})
+    d = today if day_fraction(task, today.isoformat()) >= 1 else today - timedelta(days=1)
+    cur = 0
+    while day_fraction(task, d.isoformat()) >= 1:
+        cur += 1
+        d -= timedelta(days=1)
+    best = run = 0
+    if log:
+        d, first = date.fromisoformat(min(log)), today
+        while d <= first:
+            run = run + 1 if day_fraction(task, d.isoformat()) >= 1 else 0
+            best = max(best, run)
+            d += timedelta(days=1)
+    start = max(date(today.year, 1, 1), date.fromisoformat(task.get("since") or min(log or [today.isoformat()])))
+    n = max(1, (today - start).days + 1)
+    fr = [day_fraction(task, (start + timedelta(days=i)).isoformat()) for i in range(n)]
+    return cur, best, sum(fr) / n, sum(1 for f in fr if f >= 1), sum(1 for f in fr if f > 0)
+
+
+def widget_for(task):
+    return next((w for w in state["widgets"] if w["task"] == task["id"]), None)
+
+
+def refresh_widgets():
+    for c in list(cards.values()):
+        if isinstance(c, YearWidget):
+            try:
+                c.draw()
+            except Exception:
+                log_exc()
+
+
+def add_widget(task):
+    if widget_for(task):
+        return
+    rec = {"id": "w" + uuid.uuid4().hex[:10], "task": task["id"], "x": None, "y": None}
+    state["widgets"].append(rec)
+    YearWidget(rec)
+    save()
+
+
+def remove_widget(rec):
+    w = cards.pop(rec["id"], None)
+    if rec in state["widgets"]:
+        state["widgets"].remove(rec)
+    if rec["id"] in card_z:
+        card_z.remove(rec["id"])
+    if w:
+        w.destroy()
+    sync_layers()
+    save()
+
+
+def toggle_widget(task):
+    rec = widget_for(task)
+    if rec:
+        remove_widget(rec)
+        return
+    if not is_repeat(task):                                  # a year map needs a repeating task
+        set_repeat(task)
+    add_widget(task)
+
+
+class YearWidget(Layered):
+    """A desktop widget: one rounded square for every day of the year, brighter the more you did.
+    Drag it anywhere, double-click to open the analysis page, right-click to remove it."""
+    LEFT, TOP = 40, 70
+
+    def __init__(self, rec):
+        super().__init__(cls=CLS_CARD)
+        self.rec, self.pad, self.lifted, self.editing = rec, px(PAD), False, False
+        self.dragging, self.last_click = False, 0.0
+        self.task = {"id": rec["id"], "status": "active"}      # lets the layering code treat it like a card
+        self.exclude_from_peek()
+        self.draw()
+        if rec.get("x") is None:
+            left, top, right, bottom = work_area(0, 0)
+            n = sum(1 for c in cards.values() if isinstance(c, YearWidget))
+            rec["x"] = left + px(30)
+            rec["y"] = bottom - (self.h - 2 * self.pad) - px(40) - n * (self.h - self.pad)
+        x, y = self.clamp(rec["x"], rec["y"])
+        rec["x"], rec["y"] = x, y
+        self.move(x - self.pad, y - self.pad)
+        self.show()
+        cards[rec["id"]] = self
+        if state["settings"]["above"]:
+            card_z.insert(0, rec["id"])
+            self.to_top()
+        else:
+            card_z.append(rec["id"])
+            self.to_bottom()
+        sync_layers()
+
+    def clamp(self, x, y):
+        vx, vy, vw, vh = virtual_screen()
+        cw, ch = self.w - 2 * self.pad, self.h - 2 * self.pad
+        return (min(max(x, vx), vx + vw - cw), min(max(y, vy), vy + vh - ch))
+
+    def destroy(self):
+        super().destroy()
+        sync_layers()
+
+    def apply_opacity(self):
+        self.set_alpha(255 * state["settings"]["opacity"] / 100)
+
+    def draw(self):
+        th, acc = theme(), accent()
+        task = task_by_id(self.rec["task"])
+        c = state["settings"].get("ymap", 9)
+        gp = max(2, round(c * .22))
+        grid_h = 7 * (c + gp) - gp
+        lw = self.LEFT + 53 * (c + gp) - gp + 20
+        lh = self.TOP + grid_h + 54
+        g = Gfx(lw + 2 * PAD, lh + 2 * PAD, 3, origin=PAD)
+        g.rrect(0, 0, lw, lh, 18, fill=th["card"], outline=th["border"])
+        if task is None:
+            g.text(lw / 2, lh / 2, "This task was removed", 14, th["sub"], anchor="mm")
+        else:
+            today = date.today()
+            year = today.year
+            cur, best, rate, perfect, active = year_stats(task, today)
+            stats = f"Streak {cur}   ·   Best {best}   ·   {round(rate * 100)}% of the year"
+            show_stats = lw - 40 - g.text_w(stats, 12.5) > 170
+            title = g.fit(display_text(task["text"]), 16, lw - 40 - 48 - (g.text_w(stats, 12.5) + 16 if show_stats else 0), True)
+            g.text(20, 30, title, 16, th["text"], bold=True)
+            g.text(20 + g.text_w(title, 16, True) + 8, 31, str(year), 12.5, th["sub"])
+            if show_stats:
+                g.text(lw - 20, 30, stats, 12.5, th["sub"], anchor="rm")
+            jan1 = date(year, 1, 1)
+            off = (jan1.weekday() + 2) % 7                       # weeks run Saturday to Friday
+            since = date.fromisoformat(task.get("since") or min(task.get("log") or {today.isoformat(): 1}))
+            days = (date(year + 1, 1, 1) - jan1).days
+            last_label = -9
+            for i in range(days):
+                d = jan1 + timedelta(days=i)
+                col, row = (i + off) // 7, (i + off) % 7
+                x, y = self.LEFT + col * (c + gp), self.TOP + row * (c + gp)
+                if d > today or d < since:
+                    fill = mix(th["track"], th["card"], .4)
+                else:
+                    fr = day_fraction(task, d.isoformat())
+                    fill = th["track"] if fr <= 0 else mix(acc, th["card"], .32 if fr <= .34 else
+                                                           .55 if fr <= .67 else .8 if fr < 1 else 1.0)
+                g.rrect(x, y, c, c, c * .28, fill=fill)
+                if d == today:
+                    g.rrect(x - 1.5, y - 1.5, c + 3, c + 3, c * .28 + 1, outline=th["text"], bw=1.2)
+                if d.day == 1 and (col - last_label) * (c + gp) >= 34:
+                    g.text(x, self.TOP - 13, MONTHS[d.month - 1], 10.5, th["sub"], anchor="lm")
+                    last_label = col
+            for row, name in ((2, "Mon"), (4, "Wed"), (6, "Fri")):
+                g.text(20, self.TOP + row * (c + gp) + c / 2, name, 9.5, th["sub"], anchor="lm")
+            fy = self.TOP + grid_h + 28
+            foot = f"{perfect} perfect days   ·   {active} days with progress"
+            if lw > 330:
+                g.text(20, fy, g.fit(foot, 12, lw - 40 - 150), 12, th["sub"])
+            lx = lw - 44 - 4 * 13 - 8
+            if lw > 300:
+                g.text(lx - 8, fy, "Less", 11, th["sub"], anchor="rm")
+                for k, w in enumerate((None, .32, .55, .8, 1.0)):
+                    g.rrect(lx + k * 13, fy - 5, 9, 9, 2.6, fill=th["track"] if w is None else mix(acc, th["card"], w))
+                g.text(lx + 5 * 13 + 4, fy, "More", 11, th["sub"], anchor="lm")
+        self.lw, self.lh = lw, lh
+        for k in range(3):                                        # resize grip, bottom-right corner
+            o = 5 + k * 4
+            g.line([(lw - 6 - o, lh - 6), (lw - 6, lh - 6 - o)], 1.4, mix(th["sub"], th["card"], .55))
+        self.alpha = int(255 * state["settings"]["opacity"] / 100)
+        self.set_image(compose_shadow(g.result(), px(PAD), px(lw), px(lh), px(18)))
+
+    # drag by polling the mouse, exactly like the cards
+    def on_press(self):
+        self.sx, self.sy = cursor()
+        self.ox, self.oy = self.x, self.y
+        self.dragging = False
+        lx, ly = (self.sx - self.x) / S - PAD, (self.sy - self.y) / S - PAD
+        if lx > self.lw - 30 and ly > self.lh - 30:               # the corner grip: drag to resize
+            self.rc = state["settings"].get("ymap", 9)
+            self.resize_tick()
+            return
+        self.tick()
+
+    def resize_tick(self):
+        if not (user32.GetAsyncKeyState(0x01) & 0x8000):
+            x, y = self.clamp(self.rec["x"], self.rec["y"])
+            self.rec["x"], self.rec["y"] = x, y
+            self.move(x - self.pad, y - self.pad)
+            save()
+            for p in list(panels.values()):
+                p.render()
+            return
+        new = min(24, max(3, self.rc + round(((cursor()[0] - self.sx) / S) / 60)))
+        if new != state["settings"].get("ymap"):
+            state["settings"]["ymap"] = new
+            for c in list(cards.values()):
+                if isinstance(c, YearWidget):
+                    c.draw()
+        root.after(30, self.resize_tick)
+
+    def tick(self):
+        if not (user32.GetAsyncKeyState(0x01) & 0x8000):
+            self.release()
+            return
+        cx, cy = cursor()
+        if not self.dragging and abs(cx - self.sx) + abs(cy - self.sy) > px(4):
+            self.dragging = True
+        if self.dragging:
+            self.move(self.ox + cx - self.sx, self.oy + cy - self.sy)
+        root.after(8, self.tick)
+
+    def release(self):
+        if not self.dragging:
+            now = time.time()
+            if now - self.last_click < 0.45:
+                self.last_click = 0.0
+                open_analysis()
+            else:
+                self.last_click = now
+            return
+        self.dragging = False
+        x, y = self.clamp(self.x + self.pad, self.y + self.pad)
+        self.move(x - self.pad, y - self.pad)
+        self.rec["x"], self.rec["y"] = x, y
+        save()
+
+    def on_rpress(self):
+        if self.dragging:
+            return
+        task = task_by_id(self.rec["task"])
+        ConfirmPanel(title="Remove this year map?",
+                     lines=[display_text(task["text"]) if task else "Year map", "Your saved days are kept."],
+                     label="Remove", action=lambda: remove_widget(self.rec))
+
+
+# ================================================================== analysis page (opens in your browser)
+def report_data():
+    habits = []
+    for t in state["tasks"]:
+        if t.get("log") and t["status"] != "deleted":
+            habits.append({"id": t["id"], "name": display_text(t["text"]), "active": t["status"] == "active",
+                           "items": subs_of(t) or (t["log"][max(t["log"])][1] if t["log"] else []),
+                           "since": t.get("since") or min(t["log"]), "log": t["log"], "goal": t.get("goal") or 0})
+    tasks = {k: len(tasks_with(k)) for k in ("active", "done", "deleted")}
+    th = theme()
+    return {"theme": state["settings"]["theme"], "dark": not th["lit"], "accent": accent(),
+            "colors": {k: th[k] for k in ("bg", "card", "text", "sub", "sep", "track")}, "today": today_str(), "version": VERSION,
+            "habits": habits, "tasks": tasks, "history": state["history"], "removed": state["removed"],
+            "made": datetime.now().strftime("%b %d, %H:%M"), "cheer": state["settings"].get("cheers", "off"),
+            "cheers": CHEERS}
+
+
+def build_report():
+    return REPORT_HTML.replace("__DATA__", json.dumps(report_data()).replace("</", "<\\/"))
+
+
+def open_analysis():
+    """Writes analysis.html next to your data and opens it in the default browser."""
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        path = os.path.join(DATA_DIR, "analysis.html")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(build_report())
+        os.startfile(path)
+    except Exception:
+        log_exc()
+
+
+REPORT_HTML = r"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DeskTask analysis</title>
+<style>
+:root{--acc:#0A84FF;--bg:#F2F2F7;--card:#fff;--text:#1C1C1E;--sub:#8E8E93;--sep:#E5E5EA;--track:#E5E5EA;--green:#30D158;--red:#FF453A;--orange:#FF9F0A;--shadow:0 1px 2px rgba(0,0,0,.04),0 6px 20px rgba(60,60,100,.07)}
+body.dark{--bg:#1C1C1E;--card:#2C2C2E;--text:#F2F2F7;--sub:#98989D;--sep:#3A3A3C;--track:#48484A;--shadow:0 1px 2px rgba(0,0,0,.3)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 "Segoe UI Variable Display","Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+.wrap{max-width:1040px;margin:0 auto;padding:28px 20px 60px}
+header{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:18px}
+h1{font-size:26px;margin:0;font-weight:700;letter-spacing:-.02em}
+.sp{flex:1}
+.pills{display:flex;gap:6px;flex-wrap:wrap}
+.pill{border:0;background:var(--card);color:var(--sub);padding:7px 14px;border-radius:999px;font:inherit;font-size:13.5px;font-weight:600;cursor:pointer;box-shadow:var(--shadow)}
+.pill.on{background:var(--acc);color:#fff}
+.seg{display:flex;background:var(--track);border-radius:11px;padding:2px}
+.seg button{border:0;background:none;color:var(--sub);font:inherit;font-size:13px;font-weight:600;padding:6px 12px;border-radius:9px;cursor:pointer}
+.seg button.on{background:var(--card);color:var(--text);box-shadow:var(--shadow)}
+.card{background:var(--card);border-radius:20px;padding:20px 22px;box-shadow:var(--shadow);margin-bottom:16px}
+.card h2{font-size:13px;margin:0 0 14px;color:var(--sub);text-transform:uppercase;letter-spacing:.06em;font-weight:700}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:16px}
+.tile{background:var(--card);border-radius:18px;padding:16px 18px;box-shadow:var(--shadow)}
+.tile b{display:block;font-size:30px;line-height:1.1;letter-spacing:-.02em}
+.tile span{color:var(--sub);font-size:13px}
+.tile small{display:block;color:var(--sub);font-size:12px;margin-top:2px}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+@media(max-width:820px){.cols{grid-template-columns:1fr}}
+.ins{list-style:none;margin:0;padding:0;display:grid;gap:10px}
+.ins li{display:flex;gap:12px;align-items:flex-start;padding:12px 14px;border-radius:14px;background:var(--bg)}
+.ins i{flex:none;width:9px;height:9px;border-radius:50%;margin-top:8px;background:var(--acc)}
+.ins i.good{background:var(--green)}.ins i.warn{background:var(--orange)}.ins i.bad{background:var(--red)}
+.heat{overflow-x:auto;padding-bottom:6px}
+.hm{display:grid;grid-template-rows:repeat(7,13px);grid-auto-flow:column;grid-auto-columns:13px;gap:3px;width:max-content}
+.hm div{width:13px;height:13px;border-radius:3.5px;background:var(--track)}
+.hm .l1{background:color-mix(in srgb,var(--acc) 32%,var(--card))}
+.hm .l2{background:color-mix(in srgb,var(--acc) 55%,var(--card))}
+.hm .l3{background:color-mix(in srgb,var(--acc) 80%,var(--card))}
+.hm .l4{background:var(--acc)}
+.hm .off{background:color-mix(in srgb,var(--track) 40%,var(--card))}
+.hm .today{outline:2px solid var(--text);outline-offset:1px}
+.hm .blank{background:none}
+.mon{position:relative;height:16px;font-size:11.5px;color:var(--sub);margin-left:34px;width:max-content;min-width:100%}
+.mon span{position:absolute}
+.hwrap{display:flex}.dl{display:grid;grid-template-rows:repeat(7,13px);gap:3px;margin-right:6px;font-size:10.5px;color:var(--sub);line-height:13px;width:28px}
+.leg{display:flex;align-items:center;gap:4px;justify-content:flex-end;font-size:12px;color:var(--sub);margin-top:10px}
+.leg i{width:13px;height:13px;border-radius:3.5px;display:inline-block}
+.bar{display:grid;grid-template-columns:96px 1fr 120px;gap:12px;align-items:center;margin:9px 0;font-size:14px}
+.bar .t{height:10px;background:var(--track);border-radius:6px;overflow:hidden}
+.bar .t i{display:block;height:100%;border-radius:6px}
+.bar .v{color:var(--sub);font-size:12.5px;text-align:right}
+.bar .n{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.col{display:flex;align-items:flex-end;gap:8px;height:150px}
+.col div{flex:1;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;height:100%;font-size:11.5px;color:var(--sub)}
+.col i{display:block;width:100%;border-radius:7px 7px 3px 3px;min-height:4px}
+.col b{font-size:11.5px;color:var(--text);margin-bottom:4px;font-weight:600}
+.days{display:grid;gap:8px}
+.day{display:grid;grid-template-columns:110px 92px 1fr;gap:10px;align-items:center;font-size:13.5px;padding:8px 12px;border-radius:12px;background:var(--bg)}
+.chips{display:flex;gap:5px;flex-wrap:wrap}
+.chip{padding:2px 9px;border-radius:999px;font-size:12px;font-weight:600}
+.chip.ok{background:color-mix(in srgb,var(--green) 18%,var(--card));color:var(--green)}
+.chip.no{background:color-mix(in srgb,var(--red) 16%,var(--card));color:var(--red)}
+.tag{font-size:12px;font-weight:700;padding:2px 9px;border-radius:999px;justify-self:start}
+.tag.p{background:color-mix(in srgb,var(--green) 18%,var(--card));color:var(--green)}
+.tag.h{background:color-mix(in srgb,var(--orange) 20%,var(--card));color:var(--orange)}
+.tag.z{background:color-mix(in srgb,var(--red) 16%,var(--card));color:var(--red)}
+.hab{display:grid;grid-template-columns:1fr auto;gap:6px 16px;cursor:pointer}
+.hab h3{margin:0;font-size:18px}
+.spark{display:flex;gap:2px;grid-column:1/-1}
+.spark i{width:10px;height:10px;border-radius:3px;background:var(--track);display:block}
+.empty{text-align:center;padding:60px 20px;color:var(--sub)}
+.empty h2{font-size:20px;color:var(--text);text-transform:none;letter-spacing:0;margin:0 0 8px}
+.foot{color:var(--sub);font-size:12.5px;text-align:center;margin-top:24px}
+</style></head><body>
+<div class="wrap">
+<header><h1>Analysis</h1><div class="pills" id="pills"></div><div class="sp"></div>
+<div class="seg" id="range"></div></header>
+<main id="main"></main>
+<div class="foot" id="foot"></div>
+</div>
+<script>
+const DATA = __DATA__;
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const pad = n => String(n).padStart(2, '0');
+const iso = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+const D = s => new Date(s + 'T12:00:00');
+const addDays = (s, n) => { const d = D(s); d.setDate(d.getDate() + n); return iso(d); };
+const TODAY = DATA.today;
+const WD = ['Sat', 'Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
+const MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const wdi = s => (D(s).getDay() + 1) % 7;
+const pct = x => Math.round(x * 100);
+const nice = s => { const d = D(s); return ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][d.getDay()] + ' ' + d.getDate() + ' ' + MON[d.getMonth()]; };
+const list = (a, b) => { const o = []; for (let d = a; d <= b; d = addDays(d, 1)) o.push(d); return o; };
+const tone = r => r >= .8 ? 'var(--green)' : r >= .5 ? 'var(--acc)' : r >= .25 ? 'var(--orange)' : 'var(--red)';
+const S = { habit: 'all', range: '90' };
+
+function entry(h, d) { const e = h.log[d]; return e && e[1].length ? { done: e[0], all: e[1] } : null; }
+function frac(h, d) { const e = entry(h, d); return e ? e.done.length / e.all.length : 0; }
+function firstDay(h) { return h.since < Object.keys(h.log).sort()[0] ? h.since : Object.keys(h.log).sort()[0]; }
+
+function rangeStart(h) {
+  const since = firstDay(h);
+  const s = S.range === '30' ? addDays(TODAY, -29) : S.range === '90' ? addDays(TODAY, -89)
+          : S.range === 'year' ? TODAY.slice(0, 4) + '-01-01' : since;
+  return s < since ? since : s;
+}
+
+function compute(h) {
+  const start = rangeStart(h);
+  let days = list(start, TODAY).filter(d => d !== TODAY || frac(h, d) >= 1);
+  if (!days.length) days = [TODAY];
+  let sumF = 0, perfect = 0, missed = 0, partial = 0, tickDone = 0, tickAll = 0, nearTotal = 0;
+  const items = {}, near = {}, wd = Array.from({ length: 7 }, () => ({ s: 0, n: 0 }));
+  let gap = 0, bestGap = { n: 0, end: null };
+  days.forEach(d => {
+    const e = entry(h, d), all = e ? e.all : h.items, done = e ? e.done : [];
+    const f = all.length ? done.length / all.length : 0;
+    sumF += f;
+    if (f >= 1) perfect++; else if (!done.length) missed++; else partial++;
+    gap = done.length ? 0 : gap + 1;
+    if (gap > bestGap.n) bestGap = { n: gap, end: d };
+    tickDone += done.length; tickAll += all.length;
+    all.forEach(n => { const o = items[n] || (items[n] = { name: n, done: 0, total: 0 }); o.total++; if (done.includes(n)) o.done++; });
+    const w = wd[wdi(d)]; w.s += f; w.n++;
+    if (all.length > 1 && all.length - done.length === 1) { const m = all.find(n => !done.includes(n)); near[m] = (near[m] || 0) + 1; nearTotal++; }
+  });
+  return { days, start, n: days.length, rate: sumF / days.length, perfect, missed, partial, tickDone, tickAll,
+           items: Object.values(items), wd, near, nearTotal, gap: bestGap };
+}
+
+function streaks(h, ignore) {
+  const first = firstDay(h);
+  const ok = d => { const e = entry(h, d); return e && e.all.filter(n => n !== ignore).every(n => e.done.includes(n)) && e.all.some(n => n !== ignore); };
+  let best = 0, run = 0;
+  list(first, TODAY).forEach(d => { run = ok(d) ? run + 1 : 0; best = Math.max(best, run); });
+  let cur = 0, d = ok(TODAY) ? TODAY : addDays(TODAY, -1);
+  while (d >= first && ok(d)) { cur++; d = addDays(d, -1); }
+  return { cur, best };
+}
+
+function weekly(h) {
+  const cs = addDays(TODAY, -wdi(TODAY)), first = firstDay(h), out = [];
+  for (let i = 11; i >= 0; i--) {
+    const a = addDays(cs, -7 * i), ds = list(a, addDays(a, 6)).filter(d => d <= TODAY && d >= first && (d !== TODAY || frac(h, d) >= 1));
+    out.push({ a, r: ds.length ? ds.reduce((s, d) => s + frac(h, d), 0) / ds.length : null });
+  }
+  return out;
+}
+
+function months(h) {
+  const y = TODAY.slice(0, 4), first = firstDay(h), out = [];
+  for (let m = 0; m < 12; m++) {
+    const a = y + '-' + pad(m + 1) + '-01', ds = list(a, addDays(a, 30)).filter(d => d.slice(0, 7) === a.slice(0, 7) && d <= TODAY && d >= first && (d !== TODAY || frac(h, d) >= 1));
+    out.push({ m, r: ds.length ? ds.reduce((s, d) => s + frac(h, d), 0) / ds.length : null });
+  }
+  return out;
+}
+
+function avg(h, a, b) {
+  const first = firstDay(h), ds = list(a, b).filter(d => d >= first && d <= TODAY);
+  return ds.length === (D(b) - D(a)) / 864e5 + 1 ? ds.reduce((s, d) => s + frac(h, d), 0) / ds.length : null;
+}
+
+function insights(h, c) {
+  const out = [], add = (t, tx) => out.push({ t, tx });
+  if (c.n < 3) return [{ t: '', tx: 'Not much history yet. Keep ticking for a few days and the patterns will show up here.' }];
+  const wr = c.wd.map((w, i) => ({ d: WD[i], r: w.n ? w.s / w.n : null, n: w.n })).filter(x => x.r !== null && x.n >= 2);
+  if (wr.length >= 3) {
+    const sorted = [...wr].sort((a, b) => b.r - a.r), b = sorted[0], w = sorted[sorted.length - 1];
+    if (b.r - w.r >= .1) add('good', `Your best day is <b>${b.d}</b> (${pct(b.r)}%). Your weakest is <b>${w.d}</b> at ${pct(w.r)}%, so that is where a reminder helps most.`);
+  }
+  if (c.items.length > 1) {
+    const it = [...c.items].sort((a, b) => a.done / a.total - b.done / b.total);
+    const w = it[0];
+    if (w.done < w.total) {
+      add(w.done / w.total < .5 ? 'bad' : 'warn', `<b>${esc(w.name)}</b> is the one you miss most: ${w.total - w.done} missed out of ${w.total} days (${pct(w.done / w.total)}% done).`);
+      const base = streaks(h), alt = streaks(h, w.name);
+      if (alt.best > base.best) add('', `If ${esc(w.name)} had never counted, your best streak would be <b>${alt.best} days</b> instead of ${base.best}. That one box is what keeps cutting your streak short.`);
+    }
+    const strong = it[it.length - 1];
+    if (it.length > 2 && strong.done / strong.total >= .85) add('good', `<b>${esc(strong.name)}</b> is your most reliable: ${pct(strong.done / strong.total)}% done.`);
+  }
+  if (c.nearTotal >= 2) {
+    const top = Object.entries(c.near).sort((a, b) => b[1] - a[1])[0];
+    add('warn', `<b>${c.nearTotal} days</b> were exactly one box short of perfect, and <b>${esc(top[0])}</b> was the missing one on ${top[1]} of them. Close those and you would have ${c.perfect + c.nearTotal} perfect days instead of ${c.perfect}.`);
+  }
+  const first = firstDay(h);
+  if (addDays(TODAY, -14) >= first) {
+    const a = avg(h, addDays(TODAY, -7), addDays(TODAY, -1)), b = avg(h, addDays(TODAY, -14), addDays(TODAY, -8));
+    if (a !== null && b !== null) {
+      const d = Math.round((a - b) * 100);
+      if (Math.abs(d) >= 3) add(d > 0 ? 'good' : 'bad', `Last 7 days: <b>${pct(a)}%</b>, ${d > 0 ? 'up' : 'down'} ${Math.abs(d)} points from the 7 days before (${pct(b)}%).`);
+      else add('', `Steady: ${pct(a)}% over the last 7 days, about the same as the week before.`);
+    }
+  }
+  if (c.gap.n >= 3) add('bad', `Your longest gap was <b>${c.gap.n} days in a row</b> with nothing ticked, ending ${nice(c.gap.end)}.`);
+  const miss = c.tickAll - c.tickDone;
+  if (miss > 0) add('', `You ticked <b>${c.tickDone} of ${c.tickAll}</b> boxes (${pct(c.tickDone / c.tickAll)}%). The ${miss} you missed are the whole gap to 100%.`);
+  else add('good', 'Every box ticked in this period. Nothing missed.');
+  return out;
+}
+
+function heat(h) {
+  const y = TODAY.slice(0, 4), jan1 = y + '-01-01', off = wdi(jan1), first = firstDay(h);
+  const total = 365 + ((+y % 4 === 0 && (+y % 100 !== 0 || +y % 400 === 0)) ? 1 : 0);
+  let cells = '', mon = '';
+  for (let i = 0; i < off; i++) cells += '<div class="blank"></div>';
+  for (let i = 0; i < total; i++) {
+    const d = addDays(jan1, i), e = entry(h, d);
+    let cls = '', tip = nice(d);
+    if (d > TODAY || d < first) { cls = 'off'; tip += d > TODAY ? '' : ' (before tracking)'; }
+    else {
+      const f = frac(h, d); cls = f <= 0 ? '' : f <= .34 ? 'l1' : f <= .67 ? 'l2' : f < 1 ? 'l3' : 'l4';
+      tip += e ? ': ' + e.done.length + ' of ' + e.all.length + (e.done.length < e.all.length ? ' (missed ' + e.all.filter(n => !e.done.includes(n)).join(', ') + ')' : ' - perfect') : ': nothing ticked';
+    }
+    if (d === TODAY) cls += ' today';
+    cells += `<div class="${cls}" title="${esc(tip)}"></div>`;
+    if (d.slice(8) === '01') mon += `<span style="left:${Math.floor((i + off) / 7) * 16}px">${MON[+d.slice(5, 7) - 1]}</span>`;
+  }
+  const legend = ['', 'l1', 'l2', 'l3', 'l4'].map(c => `<div class="hm"><div class="${c}" style="display:inline-block"></div></div>`).join('');
+  return `<div class="heat"><div class="mon">${mon}</div><div class="hwrap"><div class="dl"><span></span><span></span><span>Mon</span><span></span><span>Wed</span><span></span><span>Fri</span></div><div class="hm">${cells}</div></div></div>
+  <div class="leg">Less ${['', 'l1', 'l2', 'l3', 'l4'].map(c => `<span class="hm" style="display:inline-grid;grid-template-rows:13px"><div class="${c}"></div></span>`).join('')} More</div>`;
+}
+
+function banner(rate, perfect) {
+  if (DATA.cheer === 'off') return '';
+  const b = perfect ? 'full' : rate >= .5 ? 'mid' : 'start';
+  const langs = DATA.cheer === 'both' ? ['en', 'ar'] : [DATA.cheer];
+  const pool = []; langs.forEach(l => DATA.cheers[b][l].forEach(m => pool.push([l, m])));
+  const pick = pool[(TODAY.split('-').join('') * 1 + Math.round(rate * 100)) % pool.length];
+  return `<div class="card" style="text-align:center;font-size:20px;font-weight:600" dir="auto" lang="${pick[0]}">${esc(pick[1])}</div>`;
+}
+
+function goalCard(h) {
+  if (!h.goal) return '';
+  const cs = addDays(TODAY, -wdi(TODAY)), first = firstDay(h), weeks = [];
+  for (let i = 7; i >= 0; i--) {
+    const a = addDays(cs, -7 * i), ds = list(a, addDays(a, 6)).filter(d => d <= TODAY);
+    weeks.push({ a, n: ds.filter(d => frac(h, d) >= 1).length, cur: i === 0, ok: addDays(a, 6) >= first });
+  }
+  const full = weeks.filter(w => !w.cur && w.ok), hit = full.filter(w => w.n >= h.goal).length;
+  const now = weeks[weeks.length - 1];
+  let run = 0; for (let i = full.length - 1; i >= 0 && full[i].n >= h.goal; i--) run++;
+  const bars = weeks.map(w => `<div title="Week of ${nice(w.a)}: ${w.n} perfect days"><b>${w.n}</b><i style="height:${Math.max(4, Math.min(100, w.n / 7 * 100))}%;background:${w.n >= h.goal ? 'var(--green)' : w.cur ? 'var(--acc)' : 'var(--orange)'};opacity:${w.cur ? .6 : 1}"></i><span>${w.a.slice(5).replace('-', '/')}</span></div>`).join('');
+  return `<div class="card"><h2>Weekly goal: ${h.goal} perfect days a week</h2>
+  <div class="bar" style="grid-template-columns:96px 1fr 150px"><div class="n">This week</div><div class="t"><i style="width:${Math.min(100, now.n / h.goal * 100)}%;background:${now.n >= h.goal ? 'var(--green)' : 'var(--acc)'}"></i></div><div class="v">${now.n} of ${h.goal}${now.n >= h.goal ? ' - goal met' : ''}</div></div>
+  <div class="col" style="margin-top:14px">${bars}</div>
+  <p style="color:var(--sub);font-size:13.5px;margin:12px 0 0">${full.length ? `Goal met in <b style="color:var(--text)">${hit} of the last ${full.length}</b> full weeks (${pct(hit / full.length)}%)${run > 1 ? `, and in the last <b style="color:var(--text)">${run} weeks in a row</b>` : ''}. Green bars hit the goal.` : 'Come back after your first full week for the trend.'}</p></div>`;
+}
+
+function habitView(h) {
+  const c = compute(h), st = streaks(h), e = entry(h, TODAY);
+  const today = e ? `${e.done.length}/${e.all.length}` : '0/' + h.items.length;
+  const tiles = [
+    [today, 'Today', e && e.done.length === e.all.length ? 'Perfect so far' : 'Still open'],
+    [st.cur, 'Current streak', 'perfect days in a row'],
+    [st.best, 'Best streak', 'perfect days in a row'],
+    [pct(c.rate) + '%', 'Completion', c.n + ' days, ' + (S.range === 'all' ? 'all time' : S.range === 'year' ? 'this year' : 'last ' + S.range)],
+    [c.perfect, 'Perfect days', c.partial + ' partial'],
+    [c.missed, 'Days missed', 'nothing ticked'],
+  ].map(t => `<div class="tile"><b>${t[0]}</b><span>${t[1]}</span><small>${t[2]}</small></div>`).join('');
+
+  const ins = insights(h, c).map(i => `<li><i class="${i.t}"></i><div>${i.tx}</div></li>`).join('');
+  const wd = c.wd.map((w, i) => ({ d: WD[i], r: w.n ? w.s / w.n : 0, n: w.n }));
+  const wk = weekly(h), mo = months(h);
+  const col = (arr, lab, big) => `<div class="col">${arr.map(x => `<div><b>${x.r === null ? '' : pct(x.r) + '%'}</b><i style="height:${x.r === null ? 0 : Math.max(3, x.r * 100)}%;background:${x.r === null ? 'var(--track)' : tone(x.r)}"></i><span>${lab(x)}</span></div>`).join('')}</div>`;
+  const items = [...c.items].sort((a, b) => a.done / a.total - b.done / b.total);
+  const itemRows = items.length > 1 ? `<div class="card"><h2>Each sub-task, ranked by what you miss</h2>${items.map(it => {
+    const r = it.total ? it.done / it.total : 0;
+    return `<div class="bar"><div class="n" title="${esc(it.name)}">${esc(it.name)}</div><div class="t"><i style="width:${pct(r)}%;background:${tone(r)}"></i></div><div class="v">${pct(r)}% &middot; missed ${it.total - it.done}</div></div>`;
+  }).join('')}</div>` : '';
+  const recent = list(addDays(TODAY, -13), TODAY).reverse().filter(d => d >= firstDay(h)).map(d => {
+    const e = entry(h, d), all = e ? e.all : h.items, done = e ? e.done : [];
+    const f = all.length ? done.length / all.length : 0;
+    const tag = f >= 1 ? '<span class="tag p">Perfect</span>' : done.length ? `<span class="tag h">${done.length} of ${all.length}</span>` : (d === TODAY ? '<span class="tag h">Open</span>' : '<span class="tag z">Missed</span>');
+    const chips = all.length > 1 ? all.map(n => `<span class="chip ${done.includes(n) ? 'ok' : 'no'}">${esc(n)}</span>`).join('') : '';
+    return `<div class="day"><span>${nice(d)}${d === TODAY ? ' (today)' : ''}</span>${tag}<div class="chips">${chips}</div></div>`;
+  }).join('');
+  return `${banner(c.rate, e && e.done.length === e.all.length)}<div class="tiles">${tiles}</div>
+  ${goalCard(h)}
+  <div class="card"><h2>What the data says</h2><ul class="ins">${ins}</ul></div>
+  <div class="card"><h2>${esc(h.name)} &middot; ${TODAY.slice(0, 4)}</h2>${heat(h)}</div>
+  <div class="cols">
+    <div class="card"><h2>Best and worst weekday</h2>${col(wd, x => x.d)}</div>
+    <div class="card"><h2>Last 12 weeks</h2>${col(wk, x => x.a.slice(5).replace('-', '/'))}</div>
+  </div>
+  <div class="card"><h2>Month by month</h2>${col(mo, x => MON[x.m])}</div>
+  ${itemRows}
+  <div class="card"><h2>Last 14 days: what you missed</h2><div class="days">${recent || 'No days yet.'}</div></div>`;
+}
+
+function overview() {
+  if (!DATA.habits.length) return `<div class="card empty"><h2>Nothing to analyse yet</h2>Right-click a card, choose <b>Repeat daily</b> (or <b>Sub-tasks</b>), and tick things off.<br>Every day you tick is saved, and this page turns them into streaks, percentages and patterns.</div>`;
+  const hs = DATA.habits, cs = hs.map(h => ({ h, c: compute(h), st: streaks(h) }));
+  const rate = cs.reduce((s, x) => s + x.c.rate, 0) / cs.length;
+  const tiles = [
+    [pct(rate) + '%', 'Overall completion', 'across ' + cs.length + ' repeating task' + (cs.length > 1 ? 's' : '')],
+    [Math.max(...cs.map(x => x.st.cur)), 'Longest live streak', 'perfect days in a row'],
+    [Math.max(...cs.map(x => x.st.best)), 'Best streak ever', 'perfect days in a row'],
+    [cs.reduce((s, x) => s + x.c.perfect, 0), 'Perfect days', 'added up'],
+    [cs.reduce((s, x) => s + (x.c.tickAll - x.c.tickDone), 0), 'Boxes missed', 'in this period'],
+  ].map(t => `<div class="tile"><b>${t[0]}</b><span>${t[1]}</span><small>${t[2]}</small></div>`).join('');
+  const cards = cs.map(x => {
+    const last = list(addDays(TODAY, -29), TODAY).map(d => { const f = d < firstDay(x.h) ? -1 : frac(x.h, d); return `<i style="${f < 0 ? 'opacity:.35' : f > 0 ? 'background:color-mix(in srgb,var(--acc) ' + Math.round(30 + 70 * f) + '%,var(--card))' : ''}" title="${nice(d)}"></i>`; }).join('');
+    return `<div class="card hab" onclick="pick('${x.h.id}')"><h3>${esc(x.h.name)}${x.h.active ? '' : ' <small style="color:var(--sub)">(finished)</small>'}</h3><b style="font-size:24px;color:${tone(x.c.rate)}">${pct(x.c.rate)}%</b>
+    <span style="color:var(--sub);font-size:13px">Streak ${x.st.cur} &middot; best ${x.st.best} &middot; ${x.c.perfect} perfect &middot; ${x.c.missed} missed</span><span style="color:var(--sub);font-size:13px;text-align:right">last 30 days</span><div class="spark">${last}</div></div>`;
+  }).join('');
+  const hist = DATA.history, rem = DATA.removed;
+  const done = Object.values(hist).reduce((a, b) => a + b, 0), gone = Object.values(rem).reduce((a, b) => a + b, 0);
+  const days30 = list(addDays(TODAY, -29), TODAY), mx = Math.max(1, ...days30.map(d => hist[d] || 0));
+  const bars = `<div class="col" style="height:110px;gap:4px">${days30.map(d => `<div title="${nice(d)}: ${hist[d] || 0}"><i style="height:${(hist[d] || 0) / mx * 100}%;background:var(--acc);border-radius:4px 4px 2px 2px;opacity:${hist[d] ? 1 : .25}"></i></div>`).join('')}</div>`;
+  const bestDay = Object.entries(hist).sort((a, b) => b[1] - a[1])[0];
+  const tt = [[done, 'Tasks completed', 'all time'], [gone, 'Tasks given up', 'deleted while open'], [done + gone ? pct(done / (done + gone)) + '%' : '-', 'Follow-through', 'completed vs. given up'], [DATA.tasks.active, 'Open now', 'on your desktop']]
+    .map(t => `<div class="tile"><b>${t[0]}</b><span>${t[1]}</span><small>${t[2]}</small></div>`).join('');
+  return `${banner(rate, false)}<div class="tiles">${tiles}</div>${cards}<div class="card"><h2>All your tasks</h2><div class="tiles" style="margin:0 0 14px">${tt}</div><h2>Completed per day, last 30 days${bestDay ? ' (best: ' + bestDay[1] + ' on ' + nice(bestDay[0]) + ')' : ''}</h2>${bars}</div>`;
+}
+
+function pick(id) { S.habit = id; draw(); window.scrollTo(0, 0); }
+function draw() {
+  $('#pills').innerHTML = [['all', 'Overview']].concat(DATA.habits.map(h => [h.id, h.name])).map(p => `<button class="pill ${S.habit === p[0] ? 'on' : ''}" data-id="${p[0]}">${esc(p[1])}</button>`).join('');
+  $('#pills').querySelectorAll('button').forEach(b => b.onclick = () => pick(b.dataset.id));
+  $('#range').innerHTML = [['30', '30 days'], ['90', '90 days'], ['year', 'This year'], ['all', 'All time']].map(r => `<button class="${S.range === r[0] ? 'on' : ''}" data-r="${r[0]}">${r[1]}</button>`).join('');
+  $('#range').querySelectorAll('button').forEach(b => b.onclick = () => { S.range = b.dataset.r; draw(); });
+  const h = DATA.habits.find(x => x.id === S.habit);
+  $('#main').innerHTML = h ? habitView(h) : overview();
+}
+document.documentElement.style.setProperty('--acc', DATA.accent);
+Object.entries(DATA.colors).forEach(([k, v]) => document.documentElement.style.setProperty('--' + k, v));
+if (DATA.dark) document.body.classList.add('dark');
+$('#foot').textContent = 'Made ' + DATA.made + ' from your DeskTask data. It never leaves your computer. DeskTask ' + DATA.version;
+draw();
+</script></body></html>
+"""
+
+
 # ================================================================== first-run tutorial
 def card_fill(th):
-    return th["card"] if state["settings"]["theme"] == "light" else "#3A3A3C"
+    return th["card"] if th["lit"] else th["seg_on"]
 
 
 def illu_bg(th):
@@ -2015,12 +3239,17 @@ class CardMenu(Layered):
     rounded container. Hovering a button inverts its colours and shows an info card for it."""
     BW, BH, GAP, PADC, SPACE, IW, IH = 150, 42, 8, 10, 10, 244, 118
     CW = BW + 2 * PADC
-    CH = 3 * BH + 2 * GAP + 2 * PADC
     ITEMS = (
         ("bullets", "Bullet list", "Your text becomes the headline. Then type the list items right on the card."),
         ("numbers", "Numbered list", "Your text becomes the headline. Then type the numbered items right on the card."),
+        ("checklist", "Sub-tasks", "Small boxes under the headline, like each prayer. Tap a box to tick it off."),
+        ("repeat", "Repeat daily", "The boxes reset every midnight. Every day you tick is saved in your year map."),
+        ("widget", "Year map", "Pins a desktop widget with one square for every day of the year. Turns on Repeat daily."),
+        ("remind", "Reminder", "Pops up a notification at the times you type, like 05:10, 13:30."),
+        ("goal", "Weekly goal", "Pick how many perfect days a week you aim for. The Daily pill shows your progress."),
         ("delete", "Delete", "Removes this task. You will be asked to confirm, and you can restore it from Tasks."),
     )
+    CH = len(ITEMS) * BH + (len(ITEMS) - 1) * GAP + 2 * PADC
 
     def __init__(self, card):
         global card_menu
@@ -2074,6 +3303,12 @@ class CardMenu(Layered):
             return self.info_x <= lx <= self.info_x + self.IW and iy <= ly <= iy + self.IH
         return False
 
+    def is_on(self, key, kind):
+        return (key == kind or (key == "repeat" and is_repeat(self.task))
+                or (key == "widget" and widget_for(self.task) is not None)
+                or (key == "remind" and bool(self.task.get("remind")))
+                or (key == "goal" and bool(self.task.get("goal"))))
+
     def render(self):
         if self.closed:
             return
@@ -2084,23 +3319,36 @@ class CardMenu(Layered):
         rects = [(px(PAD + self.cont_x), px(PAD), px(self.CW), px(self.CH), px(18))]
         for i, (key, label, _desc) in enumerate(self.ITEMS):
             bx, by = self.btn_rect(i)
+            on = self.is_on(key, kind)
             if key == "delete":
                 fill, fg, hfill, hfg = mix(RED, th["bg"], .15), RED, RED, "#FFFFFF"
-            elif key == kind:                                    # the type this task already is
+            elif on:                                             # the type this task already is
                 fill, fg, hfill, hfg = mix(acc, th["bg"], .2), acc, acc, "#FFFFFF"
             else:
                 fill, fg, hfill, hfg = th["seg"], th["text"], th["text"], th["bg"]
             if self.hover == i:                                  # hovered: colours inverted
                 fill, fg = hfill, hfg
             g.rrect(bx, by, self.BW, self.BH, 12, fill=fill)
-            icon = {"bullets": icon_bullets, "numbers": icon_numbers, "delete": icon_trash}[key]
+            icon = {"bullets": icon_bullets, "numbers": icon_numbers, "checklist": icon_boxes,
+                    "repeat": icon_repeat, "widget": icon_grid, "remind": icon_bell,
+                    "goal": icon_target, "delete": icon_trash}[key]
             icon(g, bx + 22, by + self.BH / 2, 17, fg)
             g.text_fit(bx + 42, by + self.BH / 2, label, 13, fg, bold=True, maxw=self.BW - 50)
         if self.hover is not None:
             key, label, desc = self.ITEMS[self.hover]
+            on = self.is_on(key, kind)
             iy = self.info_y(self.hover)
             g.rrect(self.info_x, iy, self.IW, self.IH, 16, fill=th["card"], outline=th["sep"])
-            if key == kind:
+            if key == "remind" and on:
+                label, desc = f"{label} (on)", "At " + ", ".join(self.task["remind"]) + ". Click to change or clear them."
+            elif key == "goal" and on:
+                label = f"{label} ({self.task['goal']}/wk)"
+                desc = "Aim for %d perfect days a week. Click to raise it; after 7 it turns off." % self.task["goal"]
+            elif key == "repeat" and on:
+                label, desc = f"{label} (on)", "Click to stop repeating. The days you already saved stay in your history."
+            elif key == "widget" and on:
+                label, desc = f"{label} (on)", "Click to remove the year map from your desktop. Your history is kept."
+            elif on and key in ("bullets", "numbers", "checklist"):
                 label = f"{label} (on)"
                 desc = "Double-click the card to edit its items. Click here for a normal task (the items are removed)."
             g.text(self.info_x + 16, iy + 26, label, 14.5, th["text"], bold=True)
@@ -2119,6 +3367,14 @@ class CardMenu(Layered):
         self.close()
         if key == "delete":
             ConfirmPanel(task)
+        elif key == "repeat":
+            set_repeat(task)
+        elif key == "widget":
+            toggle_widget(task)
+        elif key == "remind":
+            add_dialog(edit_task=task, reminder=True)
+        elif key == "goal":
+            cycle_goal(task)
         else:
             set_kind(task, key)
 
@@ -2198,14 +3454,14 @@ class ListEditor:
         self.task, self.card = task, cards.get(task["id"])
         self.kind = task.get("kind", "bullets")
         self.th, self.acc, self.closed, self.born = th, accent(), False, time.time()
-        self.cw, self.hp, self.vp = px(300), px(18), px(14)
+        self.cw, self.hp, self.vp = px(card_width(task)), px(18), px(14)
         self.ew = self.cw - 2 * self.hp
         self.f_head = tkfont.Font(family=TK_FONT, size=-round(s["size"] * 1.32 * S), weight="bold")
         self.f_item = tkfont.Font(family=TK_FONT, size=-round(s["size"] * S), weight=tk_weight())
         self.f_pre = tkfont.Font(family=TK_FONT, size=-round(s["size"] * S), weight="bold")
         self.head_h = self.f_head.metrics("linespace") + px(12)
         self.row_h = self.f_item.metrics("linespace") + px(12)
-        self.pw = px(24) if self.kind == "bullets" else max(px(24), self.f_item.measure("00.") + px(8))
+        self.pw = px(24) if self.kind in ("bullets", "checklist") else max(px(24), self.f_item.measure("00.") + px(8))
         c = self.card
         self.bx, self.by = (c.x + c.pad, c.y + c.pad) if c else (px(350), px(160))
         if c:                                       # the card is replaced by the editor while editing
@@ -2302,7 +3558,7 @@ class ListEditor:
 
     def refresh_prefixes(self):
         for i, r in enumerate(self.rows, 1):
-            r.label.config(text="\u2022" if self.kind == "bullets" else f"{i}.")
+            r.label.config(text={"bullets": "\u2022", "checklist": "\u25cb"}.get(self.kind, f"{i}."))
 
     # ---- keys
     def entries(self):
@@ -2358,10 +3614,10 @@ class ListEditor:
 
     def render_bg(self):
         th, acc = self.th, self.acc
-        lw, lh = 300, self.body_h / S
+        lw, lh = self.cw / S, self.body_h / S
         g = Gfx(lw + 2 * PAD, lh + 2 * PAD, 3, origin=PAD)
         g.rrect(0, 0, lw, lh, 18, fill=th["card"], outline=th["border"])
-        g.line([(18, 14 + self.head_h / S + 1), (282, 14 + self.head_h / S + 1)], 1, th["border"])
+        g.line([(18, 14 + self.head_h / S + 1), (lw - 18, 14 + self.head_h / S + 1)], 1, th["border"])
         g.text(18, lh - 14 - 17, "Enter = next line", 11, th["sub"])
         pw_, ph_ = 92, 34
         px_, py_ = lw - 18 - pw_, lh - 14 - ph_
@@ -2426,6 +3682,9 @@ class ListEditor:
         if not task_items(t) and t.get("kind"):            # a list nobody filled in: back to a normal task
             t.pop("kind", None)
             t.pop("items", None)
+            t.pop("checked", None)
+            if is_repeat(t):
+                start_repeat(t)
             refit_card(t)
             save()
             refresh_all()
@@ -2440,17 +3699,64 @@ class ListEditor:
         t["text"] = (head or str(t["text"]))[:300]
         if items:
             t["items"] = items[: self.MAX_ITEMS]
+            if is_checklist(t):                            # keep the ticks of boxes that still exist
+                t["checked"] = [n for n in t.get("checked", []) if n in t["items"]]
+                log_today(t)
         else:                                              # no items typed: it is just a normal task again
             t.pop("kind", None)
             t.pop("items", None)
+            t.pop("checked", None)
+            if is_repeat(t):
+                start_repeat(t)
         self.finish()
         refit_card(t)
         save()
         refresh_all()
+        refresh_widgets()
 
 
 # ================================================================== add-task bar
-def add_dialog(edit_task=None):
+class AddBG(Layered):
+    """The add bar's rounded card. For a new task it also holds two switches under the text box:
+    Sub-tasks (type the small steps right after) and Repeat daily."""
+    CH_FULL = 104
+
+    def __init__(self, flags, chips, on_toggle):
+        super().__init__(cls=CLS_PANEL)
+        self.flags, self.chips, self.on_toggle, self.hits, self.X, self.Y = flags, chips, on_toggle, [], 0, 0
+
+    def render(self):
+        th, acc = theme(), accent()
+        ch = self.CH_FULL if self.chips else 64
+        g = Gfx(400 + 2 * PAD, ch + 2 * PAD, 3, origin=PAD)
+        g.rrect(0, 0, 400, ch, 22, fill=th["card"], outline=th["border"])
+        self.hits = []
+        if self.chips:
+            g.line([(24, 64), (376, 64)], 1, th["sep"])
+            x = 22
+            for key, label, icon in (("sub", "Sub-tasks", icon_boxes), ("rep", "Repeat daily", icon_repeat)):
+                on = self.flags[key]
+                w = 36 + g.text_w(label, 12.5, True) + 8
+                g.rrect(x, 71, w, 26, 13, fill=acc if on else th["seg"])
+                icon(g, x + 17, 84, 12.5, "#FFFFFF" if on else th["sub"], 1.5)
+                g.text(x + 31, 84, label, 12.5, "#FFFFFF" if on else th["sub"], bold=True)
+                self.hits.append((x, 71, w, 26, key))
+                x += w + 8
+            g.text(378, 84, "Enter to add", 11.5, th["sub"], anchor="rm")
+        self.set_image(compose_shadow(g.result(), px(PAD), px(400), px(ch), px(22)))
+
+    def on_press(self):
+        cx, cy = cursor()
+        lx, ly = (cx - self.X) / S, (cy - self.Y) / S
+        for x, y, w, h, key in self.hits:
+            if x <= lx <= x + w and y <= ly <= y + h:
+                self.flags[key] = not self.flags[key]
+                self.render()
+                self.on_toggle()
+                return
+
+
+def add_dialog(edit_task=None, reminder=False):
     global add_ui
     if add_ui is not None:
         try:
@@ -2462,12 +3768,15 @@ def add_dialog(edit_task=None):
             add_ui = None
     s = state["settings"]
     th = theme()
-    img, pad = render_dialog(th)
-    bg = Layered(cls=CLS_PANEL)
-    bg.set_image(img)
-    cw, ch = px(400), px(64)
+    pad = px(PAD)
+    flags = {"sub": False, "rep": False}
+    bg = AddBG(flags, edit_task is None, lambda: add_ui and add_ui["focus"]())
+    bg.render()
+    cw = px(400)
+    ch = px(AddBG.CH_FULL if edit_task is None else 64)
     left, top, right, bottom = work_area(*cursor())
     X, Y = left + (right - left - cw) // 2, top + (bottom - top) // 4
+    bg.X, bg.Y = X, Y
     bg.move(X - pad, Y - pad)
     bg.show()
     bg.to_top()
@@ -2476,14 +3785,19 @@ def add_dialog(edit_task=None):
     win.overrideredirect(True)
     win.configure(bg=th["card"])
     ew, eh = cw - px(48), px(34)
-    win.geometry(f"{ew}x{eh}+{X + px(24)}+{Y + (ch - eh) // 2}")
+    win.geometry(f"{ew}x{eh}+{X + px(24)}+{Y + (px(64) - eh) // 2}")
     win.attributes("-topmost", True)
     entry = tk.Entry(win, relief="flat", bd=0, font=(TK_FONT, -px(17), tk_weight()), bg=th["card"], fg=th["sub"],
                      insertbackground=ACCENTS[s["accent"]], highlightthickness=0)
     entry.pack(fill="both", expand=True)
-    ph = {"on": edit_task is None}
+    ph = {"on": edit_task is None or (reminder and not edit_task.get("remind"))}
     if edit_task is None:
         entry.insert(0, "New task")
+    elif reminder and not edit_task.get("remind"):
+        entry.insert(0, "Reminder times, like 05:10, 13:30")
+    elif reminder:
+        entry.config(fg=th["text"])
+        entry.insert(0, ", ".join(edit_task["remind"]))
     else:                                         # renaming a task: show its text
         entry.config(fg=th["text"])
         entry.insert(0, str(edit_task["text"]))
@@ -2506,10 +3820,12 @@ def add_dialog(edit_task=None):
         text = "" if ph["on"] else entry.get().strip()
         close()
         if edit_task is not None:
-            if text:
+            if reminder:
+                set_reminders(edit_task, text)
+            elif text:
                 rename_task(edit_task, text)
         elif text:
-            add_task(text)
+            add_task(text, checklist=flags["sub"], repeat=flags["rep"])
 
     def on_key(e):
         if ph["on"] and e.keysym not in ("Return", "Escape", "Shift_L", "Shift_R", "Control_L",
@@ -2689,6 +4005,72 @@ def quit_app():
     root.destroy()
 
 
+def new_widget():
+    """Tray: pin a year map for a repeating task that has none yet."""
+    reps = [t for t in tasks_with("active") if is_repeat(t)]
+    free = [t for t in reps if not widget_for(t)]
+    if free:
+        add_widget(free[0])
+    elif reps:
+        notify("Year map", "Every repeating task already has a year map.")
+    else:
+        notify("Year map", "Right-click a card and choose Repeat daily first.")
+
+
+def export_folder():
+    docs = os.path.join(os.path.expanduser("~"), "Documents")
+    return docs if os.path.isdir(docs) else DATA_DIR
+
+
+def show_file(path):
+    try:
+        subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
+    except Exception:
+        log_exc()
+
+
+def history_rows():
+    """One row per repeating task per day, for a spreadsheet."""
+    rows = [["Task", "Date", "Ticked", "Total", "Percent", "Done", "Missed"]]
+    for t in state["tasks"]:
+        for day in sorted(t.get("log", {})):
+            done, every = t["log"][day]
+            rows.append([display_text(t["text"]), day, len(done), len(every),
+                         round(100 * len(done) / len(every)) if every else 0,
+                         "; ".join(done), "; ".join(n for n in every if n not in done)])
+    return rows
+
+
+def export_history():
+    """Tray: saves every day of every repeating task as a CSV (opens in Excel) and shows the file."""
+    rows = history_rows()
+    if len(rows) < 2:
+        notify("Export history", "Nothing to export yet. Make a task repeat daily and tick it first.")
+        return
+    try:
+        path = os.path.join(export_folder(), f"DeskTask-history-{today_str()}.csv")
+        with open(path, "w", encoding="utf-8-sig", newline="") as f:       # BOM: Excel reads Arabic correctly
+            csv.writer(f).writerows(rows)
+        notify("History exported", os.path.basename(path))
+        show_file(path)
+    except Exception:
+        log_exc()
+        notify("Export failed", "Could not write the file. Details are in error.log.")
+
+
+def backup_data():
+    """Tray: copies your whole data file (tasks, history, widgets, settings) to Documents."""
+    try:
+        save()
+        path = os.path.join(export_folder(), f"DeskTask-backup-{today_str()}.json")
+        shutil.copyfile(FILE, path)
+        notify("Backup saved", os.path.basename(path))
+        show_file(path)
+    except Exception:
+        log_exc()
+        notify("Backup failed", "Could not write the file. Details are in error.log.")
+
+
 def post(fn):
     q.put(fn)
 
@@ -2791,6 +4173,11 @@ def run():
             cards[t["id"]] = Card(t)
         except Exception:
             log_exc()
+    for rec in list(state["widgets"]):                      # year maps pinned to the desktop
+        try:
+            YearWidget(rec)
+        except Exception:
+            log_exc()
     hotkey_win = HotkeyWin()
     try:
         separate_overlaps()
@@ -2808,6 +4195,10 @@ def run():
         pystray.MenuItem("Add task\tCtrl+Alt+N", lambda: post(add_dialog)),
         pystray.MenuItem(lambda item: f"Tasks ({menu_state['left']} left)",
                          lambda: post(TasksPanel)),
+        pystray.MenuItem("Analysis", lambda: post(open_analysis)),
+        pystray.MenuItem("Year map widget", lambda: post(new_widget)),
+        pystray.MenuItem("Export history (CSV)", lambda: post(export_history)),
+        pystray.MenuItem("Back up data", lambda: post(backup_data)),
         pystray.MenuItem("Customize", lambda: post(CustomizePanel)),
         pystray.MenuItem("Arrange cards", lambda: post(arrange_cards)),
         pystray.MenuItem("How to use", lambda: post(TutorialPanel)),
@@ -2843,6 +4234,8 @@ def run():
     pump()
     poll()
     keep_bottom()
+    day_tick()                                  # midnight: repeating tasks start a fresh day
+    root.after(5000, reminder_tick)             # reminders at the times you set
     root.mainloop()
 
 

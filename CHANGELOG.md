@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.1.0
+### New
+- **Sub-tasks.** Optional: a task only gets small boxes if you ask. Turn on **Sub-tasks** in the add bar, or right-click a card and choose **Sub-tasks**, then type the steps (Fajr, Dhuhr, Asr...). Tap a box on the card to tick it; a progress bar fills as you go.
+- **Repeat daily.** Switch on **Repeat daily** (add bar or right-click menu) and the boxes reset every midnight. Dropping a repeating card on the green check ticks everything for today and the card stays.
+- **Year map widget.** A desktop widget with one square for every day of the year, brighter the more you did, with your streak and yearly percentage. Drag it anywhere, double-click it to open the analysis, right-click to remove it. Pin one from a card's right-click menu or from the tray.
+- **Analysis page.** Tray menu, **Analysis**. A page in your browser with streaks, completion percentages (30 days, 90 days, this year, all time), the best and worst weekday, a 12-week trend, month by month, each sub-task ranked by what you miss, a list of what you missed in the last 14 days, and plain-language insights such as "Isha is the one you miss most". Works offline and never leaves your PC.
+- **Cheers (optional, off by default).** A short motivating or funny message on repeating cards and the analysis page, in English or Egyptian Arabic. Turn it on in Customize: Off, English, Arabic or Both.
+- **Export and backup.** Tray menu: *Export history (CSV)* writes every day of every repeating task to a spreadsheet file, and *Back up data* copies your whole data file. Both save to Documents.
+- **Six themes** (Light, Dark, Midnight, Forest, Sand, Rose), a **Card width** slider and a **Year map size** slider (the year map also resizes by dragging its corner).
+- **Reminders.** Right-click a card, *Reminder*, then type times like `05:10, 13:30`. A Windows notification pops up at each time, and lists the sub-tasks still left. Nothing is sent if everything is already ticked.
+- **Weekly goal.** Right-click a card, *Weekly goal*, and pick how many perfect days a week you aim for. The Daily pill on the card shows your progress, you get a notification when you reach it, and the analysis page shows the last 8 weeks against your goal.
+- **Resize a single card.** Drag a card's right edge (there is a faint grip there) to make just that card wider or narrower. Double-click the edge to go back to the default width. The Card width slider still sets the default for all cards.
+### Notes
+- Every tick is saved in your data file, so the history is kept even if you stop repeating a task.
+
 ## 1.0.10
 ### Improved
 - **Smoother Arrange animation.** The glide used a separate 16 ms timer per card, which Windows rounds up to about 31 ms, so it ran at roughly 30 frames per second and took about 50% longer than intended. All cards now share one animator that follows the clock, asks Windows for a 1 ms timer while it runs, and moves every card in a single batched call per frame. Same look, about four times as many updates, and it always finishes on time. Background checks pause while cards glide.
