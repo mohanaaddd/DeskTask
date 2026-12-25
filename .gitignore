@@ -1,8 +1,6 @@
-__pycache__/
-*.pyc
-build/
+target/
 dist/
-*.spec
 *.log
+__pycache__/
 .vscode/
 .idea/
