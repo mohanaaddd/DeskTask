@@ -27,6 +27,23 @@
 - **See your progress.** A weekly chart (Saturday to Friday) shows how many tasks you finished each day.
 - **Made to look good.** Rounded cards, soft shadows, six themes, five accent colors, four font weights, adjustable size and opacity.
 - **Private by design.** No account, no cloud, no telemetry. Your tasks stay in a small file on your PC.
+- **Small and native.** Written in Rust: one program of well under 2 MB, with nothing else to install.
+- **Arabic ready.** Right-to-left text and emoji look right on every card.
+
+## Extra features
+
+DeskTask stays simple until you ask for more. Turn on **Extra features** in Customize to get:
+
+| Sub-tasks and Repeat daily | Year map widget |
+|---|---|
+| <img src="assets/screenshot-subtasks.png" alt="A DeskTask card with sub-tasks ticked off and a progress bar" width="320"> | <img src="assets/screenshot-yearmap.png" alt="The year map desktop widget: one square for every day of the year" width="520"> |
+
+- **Sub-tasks.** Small boxes under a task, like each prayer. Tick them on the card; they reset daily if the task repeats.
+- **Year map widget.** One square for every day of the year, with your streak and yearly percentage. Switch it to **Week** or **Month** on the widget itself, and between **All** your tasks and any one of them. Double-click it for the analysis.
+- **Analysis page.** Streaks, percentages, best and worst weekday, what you miss most. Opens in your browser and works offline.
+- **Reminders and weekly goals.** Notifications at times you choose, and a target number of perfect days a week.
+- **Cheers.** An optional short line on repeating cards, in English or Egyptian Arabic.
+- **Export and resize.** Save your history as a CSV file, and drag a card's right edge to widen just that card.
 
 ## Screenshots
 
@@ -43,7 +60,7 @@
 ## Download
 
 1. Open the **[latest release](https://github.com/mohanaaddd/DeskTask/releases/latest)**.
-2. Download **DeskTask.exe** and run it. No installer, no admin rights.
+2. Download **DeskTask-Setup.exe** and run it. It adds DeskTask to the Start menu, can start it with Windows, and needs no admin rights. Prefer not to install? Download **DeskTask.exe** instead and just run it.
 3. Look for the DeskTask icon in the system tray (click the **^** arrow if it is hidden).
 
 > **Windows SmartScreen:** new, unsigned apps can trigger a "Windows protected your PC" notice. Choose **More info > Run anyway**. You can verify the download against the `DeskTask.exe.sha256` file attached to each release, or build it yourself from source (below).
@@ -53,8 +70,9 @@
 | Do this | To get this |
 |---|---|
 | Double-click the tray icon | Open your task list and weekly progress |
-| Right-click the tray icon | Add task, Tasks, Customize, How to use, Start with Windows, Exit |
+| Right-click the tray icon | Add task, Tasks, Undo, Customize, Arrange cards, Back up, Restore, Start with Windows, Exit |
 | Press **Ctrl+Alt+N** | Add a task from anywhere |
+| Press **Ctrl+Alt+R** | Set a quick reminder: "call Sam in 10 min", "tomorrow 9am", "Sunday 5pm" |
 | Drag a card onto the green check | Mark it as completed |
 | Right-click a card | Make it a list, repeat it daily, or delete it (with confirmation, and restorable) |
 | Drag a card anywhere | Move it. Positions are remembered |
@@ -63,23 +81,40 @@ The first time you run DeskTask, a short visual tutorial and three starter tasks
 
 ## Build from source
 
-You need Python 3.10 or newer on Windows.
+You need [Rust](https://rustup.rs) and the Visual Studio C++ build tools on Windows.
 
 ```bash
 git clone https://github.com/mohanaaddd/DeskTask.git
 cd DeskTask
-pip install -r requirements.txt
-pythonw DeskTask.py
+cargo run --release
 ```
 
-To build your own `DeskTask.exe`, double-click **build.bat**, or run:
+To build your own `DeskTask.exe`, double-click **build.bat**; it appears in `dist/`.
 
-```bash
-pip install pyinstaller
-python -m PyInstaller --noconfirm --clean --onefile --windowed --name DeskTask --icon icon.ico --hidden-import pystray._win32 DeskTask.py
+To try the app without touching your real tasks, point it at an empty folder first:
+
+```powershell
+$env:DESKTASK_DATA_DIR = "$env:TEMP\desktask-test"; cargo run
 ```
 
-The executable appears in `dist/`. Pushing a version tag such as `v1.0.0` also builds and publishes it automatically through GitHub Actions.
+## Releasing
+
+1. Raise `version` in `Cargo.toml`, run `cargo build` so `Cargo.lock` follows, and add the notes to `CHANGELOG.md`.
+2. Merge to `main`.
+3. Open **Actions > Build and release > Run workflow**. It tests, builds, tags and publishes `DeskTask.exe` with its checksum.
+
+Pushing a tag such as `v2.0.0` yourself does the same.
+
+## Project layout
+
+| Path | What is in it |
+|---|---|
+| `src/model.rs` | Tasks, saving and all the rules, with tests |
+| `src/app.rs` | What happens on clicks, drags, timers and the tray |
+| `src/ui/` | How each window is drawn |
+| `installer/DeskTask.iss` | The setup program (Inno Setup) |
+| `src/gfx.rs`, `src/win.rs`, `src/system.rs` | Direct2D, windows, tray and startup |
+| `tools/pictures.py` | Turns test renders into the pictures used here |
 
 ## Where is my data stored?
 
@@ -95,7 +130,7 @@ Everything is saved locally in `%APPDATA%\DeskTask` (tasks, settings, card posit
 
 **Does it start with Windows?** Turn on **Start with Windows** from the tray menu or the Customize window.
 
-**Why do the cards disappear behind my windows?** That is intentional, so they stay part of your desktop. You can change it with **Keep cards behind windows** in Customize.
+**Why do the cards disappear behind my windows?** That is intentional, so they stay part of your desktop. You can change it with **Keep cards above windows** in Customize.
 
 **Does it need internet or an account?** No.
 
@@ -107,4 +142,4 @@ Bug reports and ideas are welcome. Please open an [issue](https://github.com/moh
 
 [MIT](LICENSE)
 
-<sub>Keywords: desktop to-do list, desktop task manager, task widget for Windows 11, sticky notes alternative, wallpaper to-do widget, minimalist productivity app, system tray task app, Python tkinter pystray.</sub>
+<sub>Keywords: desktop to-do list, desktop task manager, task widget for Windows 11, sticky notes alternative, wallpaper to-do widget, minimalist productivity app, system tray task app, Rust Win32 Direct2D.</sub>

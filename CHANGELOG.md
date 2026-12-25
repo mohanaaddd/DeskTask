@@ -1,5 +1,30 @@
 # Changelog
 
+## 2.0.0
+DeskTask is now written in Rust. It looks the same, your tasks carry over, and there is no Python inside.
+
+### Improved
+- **One small program** instead of a bundled Python runtime, so the download is about 15 times smaller.
+- **Arabic and emoji** in your tasks are drawn and joined correctly, including right to left.
+- **Safer data.** A damaged data file is set aside instead of being saved over, and the last good copy is used.
+- The tray icon comes back by itself if Explorer restarts.
+
+- **Smooth, springy motion.** Cards rise in, lift when you pick them up and are pulled into the green check. Windows and menus ease open and closed, and switches, tabs and progress bars glide. It follows Windows' "Animation effects" setting.
+- **The year map morphs** between Week, Month and Year, and all motion runs at your screen's refresh rate (60, 144, 165 Hz and up).
+- **All tasks year map.** Every year map can switch between **All** your repeating tasks together and any single one. The combined week shows one row per task.
+- **Setup program.** `DeskTask-Setup.exe` installs for your user, adds a Start menu entry and an uninstaller. The plain `DeskTask.exe` is still there.
+- **Your own reminder sounds** (off by default): switch on **My reminder sounds** in the tray menu and put .wav files in the folder it opens. One is picked at random.
+- **Quick reminders.** Press **Ctrl+Alt+R** and type what and when: "call Sam in 10 min", "tomorrow 9am", "Sunday 5pm". Works with Extra features off.
+- **Missed days show in red** on the year map.
+- **Cards line up.** Drop a card near another and it snaps into line with it.
+- **A tidier Customize window**, grouped into two aligned columns.
+
+### New
+- **Undo** the last completed or deleted task from the tray menu.
+- **Back up data** and **Restore backup** in the tray menu.
+- **Extra features** switch in Customize, off unless you were already using them: sub-tasks, year map, analysis page, reminders, weekly goal, cheers, history export and per-card resize, all back from 1.1.0.
+- The year map widget can also show just this **week** or this **month**: switch on the widget itself. With it off, DeskTask is as simple as 1.1.1.
+
 ## 1.1.1
 ### New
 - **Repeat daily.** Right-click a card and choose *Repeat daily*. Tick its small box, or drop it on the green check, when you are done. The card stays and is open again after midnight.

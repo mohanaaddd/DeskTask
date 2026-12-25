@@ -1,0 +1,333 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DeskTask analysis</title>
+<style>
+:root{--acc:#0A84FF;--bg:#F2F2F7;--card:#fff;--text:#1C1C1E;--sub:#8E8E93;--sep:#E5E5EA;--track:#E5E5EA;--green:#30D158;--red:#FF453A;--orange:#FF9F0A;--shadow:0 1px 2px rgba(0,0,0,.04),0 6px 20px rgba(60,60,100,.07)}
+body.dark{--bg:#1C1C1E;--card:#2C2C2E;--text:#F2F2F7;--sub:#98989D;--sep:#3A3A3C;--track:#48484A;--shadow:0 1px 2px rgba(0,0,0,.3)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 "Segoe UI Variable Display","Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+.wrap{max-width:1040px;margin:0 auto;padding:28px 20px 60px}
+header{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:18px}
+h1{font-size:26px;margin:0;font-weight:700;letter-spacing:-.02em}
+.sp{flex:1}
+.pills{display:flex;gap:6px;flex-wrap:wrap}
+.pill{border:0;background:var(--card);color:var(--sub);padding:7px 14px;border-radius:999px;font:inherit;font-size:13.5px;font-weight:600;cursor:pointer;box-shadow:var(--shadow)}
+.pill.on{background:var(--acc);color:#fff}
+.seg{display:flex;background:var(--track);border-radius:11px;padding:2px}
+.seg button{border:0;background:none;color:var(--sub);font:inherit;font-size:13px;font-weight:600;padding:6px 12px;border-radius:9px;cursor:pointer}
+.seg button.on{background:var(--card);color:var(--text);box-shadow:var(--shadow)}
+.card{background:var(--card);border-radius:20px;padding:20px 22px;box-shadow:var(--shadow);margin-bottom:16px}
+.card h2{font-size:13px;margin:0 0 14px;color:var(--sub);text-transform:uppercase;letter-spacing:.06em;font-weight:700}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:16px}
+.tile{background:var(--card);border-radius:18px;padding:16px 18px;box-shadow:var(--shadow)}
+.tile b{display:block;font-size:30px;line-height:1.1;letter-spacing:-.02em}
+.tile span{color:var(--sub);font-size:13px}
+.tile small{display:block;color:var(--sub);font-size:12px;margin-top:2px}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+@media(max-width:820px){.cols{grid-template-columns:1fr}}
+.ins{list-style:none;margin:0;padding:0;display:grid;gap:10px}
+.ins li{display:flex;gap:12px;align-items:flex-start;padding:12px 14px;border-radius:14px;background:var(--bg)}
+.ins i{flex:none;width:9px;height:9px;border-radius:50%;margin-top:8px;background:var(--acc)}
+.ins i.good{background:var(--green)}.ins i.warn{background:var(--orange)}.ins i.bad{background:var(--red)}
+.heat{overflow-x:auto;padding-bottom:6px}
+.hm{display:grid;grid-template-rows:repeat(7,13px);grid-auto-flow:column;grid-auto-columns:13px;gap:3px;width:max-content}
+.hm div{width:13px;height:13px;border-radius:3.5px;background:var(--track)}
+.hm .l1{background:color-mix(in srgb,var(--acc) 32%,var(--card))}
+.hm .l2{background:color-mix(in srgb,var(--acc) 55%,var(--card))}
+.hm .l3{background:color-mix(in srgb,var(--acc) 80%,var(--card))}
+.hm .l4{background:var(--acc)}
+.hm .off{background:color-mix(in srgb,var(--track) 40%,var(--card))}
+.hm .today{outline:2px solid var(--text);outline-offset:1px}
+.hm .blank{background:none}
+.mon{position:relative;height:16px;font-size:11.5px;color:var(--sub);margin-left:34px;width:max-content;min-width:100%}
+.mon span{position:absolute}
+.hwrap{display:flex}.dl{display:grid;grid-template-rows:repeat(7,13px);gap:3px;margin-right:6px;font-size:10.5px;color:var(--sub);line-height:13px;width:28px}
+.leg{display:flex;align-items:center;gap:4px;justify-content:flex-end;font-size:12px;color:var(--sub);margin-top:10px}
+.leg i{width:13px;height:13px;border-radius:3.5px;display:inline-block}
+.bar{display:grid;grid-template-columns:96px 1fr 120px;gap:12px;align-items:center;margin:9px 0;font-size:14px}
+.bar .t{height:10px;background:var(--track);border-radius:6px;overflow:hidden}
+.bar .t i{display:block;height:100%;border-radius:6px}
+.bar .v{color:var(--sub);font-size:12.5px;text-align:right}
+.bar .n{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.col{display:flex;align-items:flex-end;gap:8px;height:150px}
+.col div{flex:1;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;height:100%;font-size:11.5px;color:var(--sub)}
+.col i{display:block;width:100%;border-radius:7px 7px 3px 3px;min-height:4px}
+.col b{font-size:11.5px;color:var(--text);margin-bottom:4px;font-weight:600}
+.days{display:grid;gap:8px}
+.day{display:grid;grid-template-columns:110px 92px 1fr;gap:10px;align-items:center;font-size:13.5px;padding:8px 12px;border-radius:12px;background:var(--bg)}
+.chips{display:flex;gap:5px;flex-wrap:wrap}
+.chip{padding:2px 9px;border-radius:999px;font-size:12px;font-weight:600}
+.chip.ok{background:color-mix(in srgb,var(--green) 18%,var(--card));color:var(--green)}
+.chip.no{background:color-mix(in srgb,var(--red) 16%,var(--card));color:var(--red)}
+.tag{font-size:12px;font-weight:700;padding:2px 9px;border-radius:999px;justify-self:start}
+.tag.p{background:color-mix(in srgb,var(--green) 18%,var(--card));color:var(--green)}
+.tag.h{background:color-mix(in srgb,var(--orange) 20%,var(--card));color:var(--orange)}
+.tag.z{background:color-mix(in srgb,var(--red) 16%,var(--card));color:var(--red)}
+.hab{display:grid;grid-template-columns:1fr auto;gap:6px 16px;cursor:pointer}
+.hab h3{margin:0;font-size:18px}
+.spark{display:flex;gap:2px;grid-column:1/-1}
+.spark i{width:10px;height:10px;border-radius:3px;background:var(--track);display:block}
+.empty{text-align:center;padding:60px 20px;color:var(--sub)}
+.empty h2{font-size:20px;color:var(--text);text-transform:none;letter-spacing:0;margin:0 0 8px}
+.foot{color:var(--sub);font-size:12.5px;text-align:center;margin-top:24px}
+</style></head><body>
+<div class="wrap">
+<header><h1>Analysis</h1><div class="pills" id="pills"></div><div class="sp"></div>
+<div class="seg" id="range"></div></header>
+<main id="main"></main>
+<div class="foot" id="foot"></div>
+</div>
+<script>
+const DATA = __DATA__;
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const pad = n => String(n).padStart(2, '0');
+const iso = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+const D = s => new Date(s + 'T12:00:00');
+const addDays = (s, n) => { const d = D(s); d.setDate(d.getDate() + n); return iso(d); };
+const TODAY = DATA.today;
+const WD = ['Sat', 'Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
+const MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const wdi = s => (D(s).getDay() + 1) % 7;
+const pct = x => Math.round(x * 100);
+const nice = s => { const d = D(s); return ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][d.getDay()] + ' ' + d.getDate() + ' ' + MON[d.getMonth()]; };
+const list = (a, b) => { const o = []; for (let d = a; d <= b; d = addDays(d, 1)) o.push(d); return o; };
+const tone = r => r >= .8 ? 'var(--green)' : r >= .5 ? 'var(--acc)' : r >= .25 ? 'var(--orange)' : 'var(--red)';
+const S = { habit: 'all', range: '90' };
+
+function entry(h, d) { const e = h.log[d]; return e && e[1].length ? { done: e[0], all: e[1] } : null; }
+function frac(h, d) { const e = entry(h, d); return e ? e.done.length / e.all.length : 0; }
+function firstDay(h) { return h.since < Object.keys(h.log).sort()[0] ? h.since : Object.keys(h.log).sort()[0]; }
+
+function rangeStart(h) {
+  const since = firstDay(h);
+  const s = S.range === '30' ? addDays(TODAY, -29) : S.range === '90' ? addDays(TODAY, -89)
+          : S.range === 'year' ? TODAY.slice(0, 4) + '-01-01' : since;
+  return s < since ? since : s;
+}
+
+function compute(h) {
+  const start = rangeStart(h);
+  let days = list(start, TODAY).filter(d => d !== TODAY || frac(h, d) >= 1);
+  if (!days.length) days = [TODAY];
+  let sumF = 0, perfect = 0, missed = 0, partial = 0, tickDone = 0, tickAll = 0, nearTotal = 0;
+  const items = {}, near = {}, wd = Array.from({ length: 7 }, () => ({ s: 0, n: 0 }));
+  let gap = 0, bestGap = { n: 0, end: null };
+  days.forEach(d => {
+    const e = entry(h, d), all = e ? e.all : h.items, done = e ? e.done : [];
+    const f = all.length ? done.length / all.length : 0;
+    sumF += f;
+    if (f >= 1) perfect++; else if (!done.length) missed++; else partial++;
+    gap = done.length ? 0 : gap + 1;
+    if (gap > bestGap.n) bestGap = { n: gap, end: d };
+    tickDone += done.length; tickAll += all.length;
+    all.forEach(n => { const o = items[n] || (items[n] = { name: n, done: 0, total: 0 }); o.total++; if (done.includes(n)) o.done++; });
+    const w = wd[wdi(d)]; w.s += f; w.n++;
+    if (all.length > 1 && all.length - done.length === 1) { const m = all.find(n => !done.includes(n)); near[m] = (near[m] || 0) + 1; nearTotal++; }
+  });
+  return { days, start, n: days.length, rate: sumF / days.length, perfect, missed, partial, tickDone, tickAll,
+           items: Object.values(items), wd, near, nearTotal, gap: bestGap };
+}
+
+function streaks(h, ignore) {
+  const first = firstDay(h);
+  const ok = d => { const e = entry(h, d); return e && e.all.filter(n => n !== ignore).every(n => e.done.includes(n)) && e.all.some(n => n !== ignore); };
+  let best = 0, run = 0;
+  list(first, TODAY).forEach(d => { run = ok(d) ? run + 1 : 0; best = Math.max(best, run); });
+  let cur = 0, d = ok(TODAY) ? TODAY : addDays(TODAY, -1);
+  while (d >= first && ok(d)) { cur++; d = addDays(d, -1); }
+  return { cur, best };
+}
+
+function weekly(h) {
+  const cs = addDays(TODAY, -wdi(TODAY)), first = firstDay(h), out = [];
+  for (let i = 11; i >= 0; i--) {
+    const a = addDays(cs, -7 * i), ds = list(a, addDays(a, 6)).filter(d => d <= TODAY && d >= first && (d !== TODAY || frac(h, d) >= 1));
+    out.push({ a, r: ds.length ? ds.reduce((s, d) => s + frac(h, d), 0) / ds.length : null });
+  }
+  return out;
+}
+
+function months(h) {
+  const y = TODAY.slice(0, 4), first = firstDay(h), out = [];
+  for (let m = 0; m < 12; m++) {
+    const a = y + '-' + pad(m + 1) + '-01', ds = list(a, addDays(a, 30)).filter(d => d.slice(0, 7) === a.slice(0, 7) && d <= TODAY && d >= first && (d !== TODAY || frac(h, d) >= 1));
+    out.push({ m, r: ds.length ? ds.reduce((s, d) => s + frac(h, d), 0) / ds.length : null });
+  }
+  return out;
+}
+
+function avg(h, a, b) {
+  const first = firstDay(h), ds = list(a, b).filter(d => d >= first && d <= TODAY);
+  return ds.length === (D(b) - D(a)) / 864e5 + 1 ? ds.reduce((s, d) => s + frac(h, d), 0) / ds.length : null;
+}
+
+function insights(h, c) {
+  const out = [], add = (t, tx) => out.push({ t, tx });
+  if (c.n < 3) return [{ t: '', tx: 'Not much history yet. Keep ticking for a few days and the patterns will show up here.' }];
+  const wr = c.wd.map((w, i) => ({ d: WD[i], r: w.n ? w.s / w.n : null, n: w.n })).filter(x => x.r !== null && x.n >= 2);
+  if (wr.length >= 3) {
+    const sorted = [...wr].sort((a, b) => b.r - a.r), b = sorted[0], w = sorted[sorted.length - 1];
+    if (b.r - w.r >= .1) add('good', `Your best day is <b>${b.d}</b> (${pct(b.r)}%). Your weakest is <b>${w.d}</b> at ${pct(w.r)}%, so that is where a reminder helps most.`);
+  }
+  if (c.items.length > 1) {
+    const it = [...c.items].sort((a, b) => a.done / a.total - b.done / b.total);
+    const w = it[0];
+    if (w.done < w.total) {
+      add(w.done / w.total < .5 ? 'bad' : 'warn', `<b>${esc(w.name)}</b> is the one you miss most: ${w.total - w.done} missed out of ${w.total} days (${pct(w.done / w.total)}% done).`);
+      const base = streaks(h), alt = streaks(h, w.name);
+      if (alt.best > base.best) add('', `If ${esc(w.name)} had never counted, your best streak would be <b>${alt.best} days</b> instead of ${base.best}. That one box is what keeps cutting your streak short.`);
+    }
+    const strong = it[it.length - 1];
+    if (it.length > 2 && strong.done / strong.total >= .85) add('good', `<b>${esc(strong.name)}</b> is your most reliable: ${pct(strong.done / strong.total)}% done.`);
+  }
+  if (c.nearTotal >= 2) {
+    const top = Object.entries(c.near).sort((a, b) => b[1] - a[1])[0];
+    add('warn', `<b>${c.nearTotal} days</b> were exactly one box short of perfect, and <b>${esc(top[0])}</b> was the missing one on ${top[1]} of them. Close those and you would have ${c.perfect + c.nearTotal} perfect days instead of ${c.perfect}.`);
+  }
+  const first = firstDay(h);
+  if (addDays(TODAY, -14) >= first) {
+    const a = avg(h, addDays(TODAY, -7), addDays(TODAY, -1)), b = avg(h, addDays(TODAY, -14), addDays(TODAY, -8));
+    if (a !== null && b !== null) {
+      const d = Math.round((a - b) * 100);
+      if (Math.abs(d) >= 3) add(d > 0 ? 'good' : 'bad', `Last 7 days: <b>${pct(a)}%</b>, ${d > 0 ? 'up' : 'down'} ${Math.abs(d)} points from the 7 days before (${pct(b)}%).`);
+      else add('', `Steady: ${pct(a)}% over the last 7 days, about the same as the week before.`);
+    }
+  }
+  if (c.gap.n >= 3) add('bad', `Your longest gap was <b>${c.gap.n} days in a row</b> with nothing ticked, ending ${nice(c.gap.end)}.`);
+  const miss = c.tickAll - c.tickDone;
+  if (miss > 0) add('', `You ticked <b>${c.tickDone} of ${c.tickAll}</b> boxes (${pct(c.tickDone / c.tickAll)}%). The ${miss} you missed are the whole gap to 100%.`);
+  else add('good', 'Every box ticked in this period. Nothing missed.');
+  return out;
+}
+
+function heat(h) {
+  const y = TODAY.slice(0, 4), jan1 = y + '-01-01', off = wdi(jan1), first = firstDay(h);
+  const total = 365 + ((+y % 4 === 0 && (+y % 100 !== 0 || +y % 400 === 0)) ? 1 : 0);
+  let cells = '', mon = '';
+  for (let i = 0; i < off; i++) cells += '<div class="blank"></div>';
+  for (let i = 0; i < total; i++) {
+    const d = addDays(jan1, i), e = entry(h, d);
+    let cls = '', tip = nice(d);
+    if (d > TODAY || d < first) { cls = 'off'; tip += d > TODAY ? '' : ' (before tracking)'; }
+    else {
+      const f = frac(h, d); cls = f <= 0 ? '' : f <= .34 ? 'l1' : f <= .67 ? 'l2' : f < 1 ? 'l3' : 'l4';
+      tip += e ? ': ' + e.done.length + ' of ' + e.all.length + (e.done.length < e.all.length ? ' (missed ' + e.all.filter(n => !e.done.includes(n)).join(', ') + ')' : ' - perfect') : ': nothing ticked';
+    }
+    if (d === TODAY) cls += ' today';
+    cells += `<div class="${cls}" title="${esc(tip)}"></div>`;
+    if (d.slice(8) === '01') mon += `<span style="left:${Math.floor((i + off) / 7) * 16}px">${MON[+d.slice(5, 7) - 1]}</span>`;
+  }
+  const legend = ['', 'l1', 'l2', 'l3', 'l4'].map(c => `<div class="hm"><div class="${c}" style="display:inline-block"></div></div>`).join('');
+  return `<div class="heat"><div class="mon">${mon}</div><div class="hwrap"><div class="dl"><span></span><span></span><span>Mon</span><span></span><span>Wed</span><span></span><span>Fri</span></div><div class="hm">${cells}</div></div></div>
+  <div class="leg">Less ${['', 'l1', 'l2', 'l3', 'l4'].map(c => `<span class="hm" style="display:inline-grid;grid-template-rows:13px"><div class="${c}"></div></span>`).join('')} More</div>`;
+}
+
+function banner(rate, perfect) {
+  if (DATA.cheer === 'off') return '';
+  const b = perfect ? 'full' : rate >= .5 ? 'mid' : 'start';
+  const langs = DATA.cheer === 'both' ? ['en', 'ar'] : [DATA.cheer];
+  const pool = []; langs.forEach(l => DATA.cheers[b][l].forEach(m => pool.push([l, m])));
+  const pick = pool[(TODAY.split('-').join('') * 1 + Math.round(rate * 100)) % pool.length];
+  return `<div class="card" style="text-align:center;font-size:20px;font-weight:600" dir="auto" lang="${pick[0]}">${esc(pick[1])}</div>`;
+}
+
+function goalCard(h) {
+  if (!h.goal) return '';
+  const cs = addDays(TODAY, -wdi(TODAY)), first = firstDay(h), weeks = [];
+  for (let i = 7; i >= 0; i--) {
+    const a = addDays(cs, -7 * i), ds = list(a, addDays(a, 6)).filter(d => d <= TODAY);
+    weeks.push({ a, n: ds.filter(d => frac(h, d) >= 1).length, cur: i === 0, ok: addDays(a, 6) >= first });
+  }
+  const full = weeks.filter(w => !w.cur && w.ok), hit = full.filter(w => w.n >= h.goal).length;
+  const now = weeks[weeks.length - 1];
+  let run = 0; for (let i = full.length - 1; i >= 0 && full[i].n >= h.goal; i--) run++;
+  const bars = weeks.map(w => `<div title="Week of ${nice(w.a)}: ${w.n} perfect days"><b>${w.n}</b><i style="height:calc((100% - 42px) * ${w.n / 7});background:${w.n >= h.goal ? 'var(--green)' : w.cur ? 'var(--acc)' : 'var(--orange)'};opacity:${w.cur ? .6 : 1}"></i><span>${w.a.slice(5).replace('-', '/')}</span></div>`).join('');
+  return `<div class="card"><h2>Weekly goal: ${h.goal} perfect days a week</h2>
+  <div class="bar" style="grid-template-columns:96px 1fr 150px"><div class="n">This week</div><div class="t"><i style="width:${Math.min(100, now.n / h.goal * 100)}%;background:${now.n >= h.goal ? 'var(--green)' : 'var(--acc)'}"></i></div><div class="v">${now.n} of ${h.goal}${now.n >= h.goal ? ' - goal met' : ''}</div></div>
+  <div class="col" style="margin-top:14px">${bars}</div>
+  <p style="color:var(--sub);font-size:13.5px;margin:12px 0 0">${full.length ? `Goal met in <b style="color:var(--text)">${hit} of the last ${full.length}</b> full weeks (${pct(hit / full.length)}%)${run > 1 ? `, and in the last <b style="color:var(--text)">${run} weeks in a row</b>` : ''}. Green bars hit the goal.` : 'Come back after your first full week for the trend.'}</p></div>`;
+}
+
+function habitView(h) {
+  const c = compute(h), st = streaks(h), e = entry(h, TODAY);
+  const today = e ? `${e.done.length}/${e.all.length}` : '0/' + h.items.length;
+  const tiles = [
+    [today, 'Today', e && e.done.length === e.all.length ? 'Perfect so far' : 'Still open'],
+    [st.cur, 'Current streak', 'perfect days in a row'],
+    [st.best, 'Best streak', 'perfect days in a row'],
+    [pct(c.rate) + '%', 'Completion', c.n + ' days, ' + (S.range === 'all' ? 'all time' : S.range === 'year' ? 'this year' : 'last ' + S.range)],
+    [c.perfect, 'Perfect days', c.partial + ' partial'],
+    [c.missed, 'Days missed', 'nothing ticked'],
+  ].map(t => `<div class="tile"><b>${t[0]}</b><span>${t[1]}</span><small>${t[2]}</small></div>`).join('');
+
+  const ins = insights(h, c).map(i => `<li><i class="${i.t}"></i><div>${i.tx}</div></li>`).join('');
+  const wd = c.wd.map((w, i) => ({ d: WD[i], r: w.n ? w.s / w.n : 0, n: w.n }));
+  const wk = weekly(h), mo = months(h);
+  const col = (arr, lab, big) => `<div class="col">${arr.map(x => `<div><b>${x.r === null ? '' : pct(x.r) + '%'}</b><i style="height:calc((100% - 42px) * ${x.r === null ? 0 : x.r});background:${x.r === null ? 'var(--track)' : tone(x.r)}"></i><span>${lab(x)}</span></div>`).join('')}</div>`;
+  const items = [...c.items].sort((a, b) => a.done / a.total - b.done / b.total);
+  const itemRows = items.length > 1 ? `<div class="card"><h2>Each sub-task, ranked by what you miss</h2>${items.map(it => {
+    const r = it.total ? it.done / it.total : 0;
+    return `<div class="bar"><div class="n" title="${esc(it.name)}">${esc(it.name)}</div><div class="t"><i style="width:${pct(r)}%;background:${tone(r)}"></i></div><div class="v">${pct(r)}% &middot; missed ${it.total - it.done}</div></div>`;
+  }).join('')}</div>` : '';
+  const recent = list(addDays(TODAY, -13), TODAY).reverse().filter(d => d >= firstDay(h)).map(d => {
+    const e = entry(h, d), all = e ? e.all : h.items, done = e ? e.done : [];
+    const f = all.length ? done.length / all.length : 0;
+    const tag = f >= 1 ? '<span class="tag p">Perfect</span>' : done.length ? `<span class="tag h">${done.length} of ${all.length}</span>` : (d === TODAY ? '<span class="tag h">Open</span>' : '<span class="tag z">Missed</span>');
+    const chips = all.length > 1 ? all.map(n => `<span class="chip ${done.includes(n) ? 'ok' : 'no'}">${esc(n)}</span>`).join('') : '';
+    return `<div class="day"><span>${nice(d)}${d === TODAY ? ' (today)' : ''}</span>${tag}<div class="chips">${chips}</div></div>`;
+  }).join('');
+  return `${banner(c.rate, e && e.done.length === e.all.length)}<div class="tiles">${tiles}</div>
+  ${goalCard(h)}
+  <div class="card"><h2>What the data says</h2><ul class="ins">${ins}</ul></div>
+  <div class="card"><h2>${esc(h.name)} &middot; ${TODAY.slice(0, 4)}</h2>${heat(h)}</div>
+  <div class="cols">
+    <div class="card"><h2>Best and worst weekday</h2>${col(wd, x => x.d)}</div>
+    <div class="card"><h2>Last 12 weeks</h2>${col(wk, x => x.a.slice(5).replace('-', '/'))}</div>
+  </div>
+  <div class="card"><h2>Month by month</h2>${col(mo, x => MON[x.m])}</div>
+  ${itemRows}
+  <div class="card"><h2>Last 14 days: what you missed</h2><div class="days">${recent || 'No days yet.'}</div></div>`;
+}
+
+function overview() {
+  if (!DATA.habits.length) return `<div class="card empty"><h2>Nothing to analyse yet</h2>Right-click a card, choose <b>Repeat daily</b> (or <b>Sub-tasks</b>), and tick things off.<br>Every day you tick is saved, and this page turns them into streaks, percentages and patterns.</div>`;
+  const hs = DATA.habits, cs = hs.map(h => ({ h, c: compute(h), st: streaks(h) }));
+  const rate = cs.reduce((s, x) => s + x.c.rate, 0) / cs.length;
+  const tiles = [
+    [pct(rate) + '%', 'Overall completion', 'across ' + cs.length + ' repeating task' + (cs.length > 1 ? 's' : '')],
+    [Math.max(...cs.map(x => x.st.cur)), 'Longest live streak', 'perfect days in a row'],
+    [Math.max(...cs.map(x => x.st.best)), 'Best streak ever', 'perfect days in a row'],
+    [cs.reduce((s, x) => s + x.c.perfect, 0), 'Perfect days', 'added up'],
+    [cs.reduce((s, x) => s + (x.c.tickAll - x.c.tickDone), 0), 'Boxes missed', 'in this period'],
+  ].map(t => `<div class="tile"><b>${t[0]}</b><span>${t[1]}</span><small>${t[2]}</small></div>`).join('');
+  const cards = cs.map(x => {
+    const last = list(addDays(TODAY, -29), TODAY).map(d => { const f = d < firstDay(x.h) ? -1 : frac(x.h, d); return `<i style="${f < 0 ? 'opacity:.35' : f > 0 ? 'background:color-mix(in srgb,var(--acc) ' + Math.round(30 + 70 * f) + '%,var(--card))' : ''}" title="${nice(d)}"></i>`; }).join('');
+    return `<div class="card hab" onclick="pick('${x.h.id}')"><h3>${esc(x.h.name)}${x.h.active ? '' : ' <small style="color:var(--sub)">(finished)</small>'}</h3><b style="font-size:24px;color:${tone(x.c.rate)}">${pct(x.c.rate)}%</b>
+    <span style="color:var(--sub);font-size:13px">Streak ${x.st.cur} &middot; best ${x.st.best} &middot; ${x.c.perfect} perfect &middot; ${x.c.missed} missed</span><span style="color:var(--sub);font-size:13px;text-align:right">last 30 days</span><div class="spark">${last}</div></div>`;
+  }).join('');
+  const hist = DATA.history, rem = DATA.removed;
+  const done = Object.values(hist).reduce((a, b) => a + b, 0), gone = Object.values(rem).reduce((a, b) => a + b, 0);
+  const days30 = list(addDays(TODAY, -29), TODAY), mx = Math.max(1, ...days30.map(d => hist[d] || 0));
+  const bars = `<div class="col" style="height:110px;gap:4px">${days30.map(d => `<div title="${nice(d)}: ${hist[d] || 0}"><i style="height:${(hist[d] || 0) / mx * 100}%;background:var(--acc);border-radius:4px 4px 2px 2px;opacity:${hist[d] ? 1 : .25}"></i></div>`).join('')}</div>`;
+  const bestDay = Object.entries(hist).sort((a, b) => b[1] - a[1])[0];
+  const tt = [[done, 'Tasks completed', 'all time'], [gone, 'Tasks given up', 'deleted while open'], [done + gone ? pct(done / (done + gone)) + '%' : '-', 'Follow-through', 'completed vs. given up'], [DATA.tasks.active, 'Open now', 'on your desktop']]
+    .map(t => `<div class="tile"><b>${t[0]}</b><span>${t[1]}</span><small>${t[2]}</small></div>`).join('');
+  return `${banner(rate, false)}<div class="tiles">${tiles}</div>${cards}<div class="card"><h2>All your tasks</h2><div class="tiles" style="margin:0 0 14px">${tt}</div><h2>Completed per day, last 30 days${bestDay ? ' (best: ' + bestDay[1] + ' on ' + nice(bestDay[0]) + ')' : ''}</h2>${bars}</div>`;
+}
+
+function pick(id) { S.habit = id; draw(); window.scrollTo(0, 0); }
+function draw() {
+  $('#pills').innerHTML = [['all', 'Overview']].concat(DATA.habits.map(h => [h.id, h.name])).map(p => `<button class="pill ${S.habit === p[0] ? 'on' : ''}" data-id="${p[0]}">${esc(p[1])}</button>`).join('');
+  $('#pills').querySelectorAll('button').forEach(b => b.onclick = () => pick(b.dataset.id));
+  $('#range').innerHTML = [['30', '30 days'], ['90', '90 days'], ['year', 'This year'], ['all', 'All time']].map(r => `<button class="${S.range === r[0] ? 'on' : ''}" data-r="${r[0]}">${r[1]}</button>`).join('');
+  $('#range').querySelectorAll('button').forEach(b => b.onclick = () => { S.range = b.dataset.r; draw(); });
+  const h = DATA.habits.find(x => x.id === S.habit);
+  $('#main').innerHTML = h ? habitView(h) : overview();
+}
+document.documentElement.style.setProperty('--acc', DATA.accent);
+Object.entries(DATA.colors).forEach(([k, v]) => document.documentElement.style.setProperty('--' + k, v));
+if (DATA.dark) document.body.classList.add('dark');
+$('#foot').textContent = 'Made ' + DATA.made + ' from your DeskTask data. It never leaves your computer. DeskTask ' + DATA.version;
+draw();
+</script></body></html>
