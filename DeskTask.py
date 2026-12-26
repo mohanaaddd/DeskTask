@@ -32,7 +32,7 @@ def set_dpi_aware():
 set_dpi_aware()
 
 APP_NAME = "DeskTask"
-VERSION = "1.1.1"
+VERSION = "1.2.0"
 APPDATA = os.environ.get("APPDATA") or os.path.expanduser("~")
 DATA_DIR = os.path.join(APPDATA, "DeskTask")
 FILE = os.path.join(DATA_DIR, "data.json")
@@ -192,6 +192,9 @@ def load_state():
                 t.setdefault("y", None)
                 if t.get("kind") == "checklist":                                     # 1.1.0 sub-tasks: keep the items
                     t["kind"] = "bullets"
+                    chk = t.get("checked", [])
+                    t["ticks"] = [n in chk for n in task_items(t)]
+                    t["tick_day"] = t.get("day", "")
                 if t.get("repeat") and "done_day" not in t:                          # 1.1.0 daily tasks
                     t["done_day"] = t.get("counted", "")
                 if t.get("kind") in ("bullets", "numbers") and "items" not in t:     # 1.0.7 lists
@@ -436,6 +439,7 @@ def set_kind(task, kind):
     if old == kind:                                        # back to a normal task: the items are removed
         task.pop("kind", None)
         task.pop("items", None)
+        task.pop("ticks", None)
         refit_card(task)
         save()
         refresh_all()
@@ -458,23 +462,67 @@ def rename_task(task, text):
         refresh_all()
 
 
+def mostly_beside(rects):
+    """True if most cards sit beside their nearest card, False if most sit above or under it."""
+    beside = 0
+    for i, (ax, ay, aw, ah) in enumerate(rects):
+        near = None
+        for k, (bx, by, bw, bh) in enumerate(rects):
+            if k == i:
+                continue
+            gx = max(0, bx - (ax + aw), ax - (bx + bw))       # empty space between the two cards
+            gy = max(0, by - (ay + ah), ay - (by + bh))
+            dx, dy = abs(bx + bw / 2 - ax - aw / 2), abs(by + bh / 2 - ay - ah / 2)
+            side = gx > gy if gx or gy else dx / (aw + bw) > dy / (ah + bh)     # overlapping: compare centers
+            if near is None or (math.hypot(gx, gy), math.hypot(dx, dy)) < near[0]:
+                near = ((math.hypot(gx, gy), math.hypot(dx, dy)), side)
+        beside += 1 if near and near[1] else -1
+    return beside > 0
+
+
+def arrange_plan(rects, area, beside):
+    """New (index, x, y) for every card, in order. The first card stays where it is and the others follow
+    under it (or beside it). If there is no room for that, the line starts nearer the screen edge, and only
+    cards that do not fit on one line continue in a second column (or row)."""
+    left, top, right, bottom = area
+    gap, line_gap = px(14), px(20)
+    a, b = (0, 1) if beside else (1, 0)                       # a: along the line, b: across it
+    edge, end = (left + px(10), right - px(10)) if beside else (top + px(10), bottom - px(24))
+    order = sorted(range(len(rects)), key=lambda i: (rects[i][a], rects[i][b]))
+    length = sum(r[2 + a] for r in rects) + gap * (len(rects) - 1)
+    if length > end - edge:                                   # needs several lines: keep the ones there are
+        lines = []
+        for i in sorted(range(len(rects)), key=lambda i: rects[i][b]):
+            if lines and rects[i][b] < rects[lines[-1][0]][b] + rects[lines[-1][0]][2 + b] / 2:
+                lines[-1].append(i)
+            else:
+                lines.append([i])
+        order = [i for line in lines for i in sorted(line, key=lambda i: rects[i][a])]
+    start, across = max(edge, min(rects[order[0]][a], end - length)), rects[order[0]][b]
+    pos, thick, plan = start, 0, []
+    for i in order:
+        size = rects[i][2 + a]
+        if pos > start and pos + size > end:                  # this line is full: start the next one
+            pos, across, thick = start, across + thick + line_gap, 0
+        plan.append((i, pos, across) if beside else (i, across, pos))
+        pos += size + gap
+        thick = max(thick, rects[i][2 + b])
+    over_x = max(x + rects[i][2] for i, x, _y in plan) - (right - px(10))      # too far right or down: shift all
+    over_y = max(y + rects[i][3] for i, _x, y in plan) - (bottom - px(10))
+    sx = min(max(0, over_x), max(0, min(p[1] for p in plan) - left))
+    sy = min(max(0, over_y), max(0, min(p[2] for p in plan) - top))
+    return [(i, x - sx, y - sy) for i, x, y in plan]
+
+
 def arrange_cards():
-    """Keeps the highest card where it is and glides all the others, one after another, into a neat
-    column right under it (ordered by their current height). A full column continues to its right."""
+    """Glides the cards into a neat column, or into a neat row if most of them are beside each other."""
     actives = [(t, cards[t["id"]]) for t in tasks_with("active") if t["id"] in cards and not cards[t["id"]].editing]
     if not actives:
         return
-    actives.sort(key=lambda tc: (tc[0]["y"], tc[0]["x"]))
-    ax, ay = actives[0][0]["x"], actives[0][0]["y"]
-    left, top, right, bottom = work_area(ax, ay)
-    gap, x, y, plan = px(14), ax, ay, []
-    for t, c in actives:
-        w, h = c.w - 2 * c.pad, c.h - 2 * c.pad
-        if y > ay and y + h > bottom - px(24):               # column is full: start the next one
-            x, y = x + w + px(20), ay
-        plan.append((t, c, min(x, max(left, right - w - px(10))), y))
-        y += h + gap
-    run_glides(plan)
+    rects = [card_rect(t) for t, _c in actives]
+    first = min(rects, key=lambda q: (q[1], q[0]))
+    plan = arrange_plan(rects, work_area(first[0], first[1]), mostly_beside(rects))
+    run_glides([actives[i] + (x, y) for i, x, y in plan])
 
 
 _anim = {"running": False, "glides": []}
@@ -561,6 +609,41 @@ def done_today(task):
     return bool(task.get("repeat")) and task.get("done_day") == date.today().isoformat()
 
 
+def item_ticks(task):
+    """One True/False per list item. A repeating list starts again with nothing ticked every day."""
+    n = len(task_items(task)) if task.get("kind") in ("bullets", "numbers") else 0
+    if n and done_today(task):
+        return [True] * n
+    if task.get("repeat") and task.get("tick_day") != date.today().isoformat():
+        return [False] * n
+    return ([bool(v) for v in task.get("ticks", [])] + [False] * n)[:n]
+
+
+def set_ticks(task, ticks):
+    task["ticks"], task["tick_day"] = list(ticks), date.today().isoformat()
+
+
+def items_left(task):
+    """How many items of a list are still open (0 for a normal task)."""
+    return item_ticks(task).count(False)
+
+
+def toggle_item(task, i):
+    ticks = item_ticks(task)
+    if not 0 <= i < len(ticks):
+        return
+    ticks[i] = not ticks[i]
+    set_ticks(task, ticks)
+    if not ticks[i] and done_today(task):                  # something is open again, so today is not done
+        mark_today(task, False)
+        return
+    c = cards.get(task["id"])
+    if c:
+        c.draw()
+    save()
+    refresh_all()
+
+
 def mark_today(task, done):
     """Ticks (or unticks) a repeating task for today. The card stays on the desktop."""
     if done != done_today(task):
@@ -575,6 +658,7 @@ def mark_today(task, done):
 
 def set_repeat(task):
     """Right-click menu: repeat every day on/off."""
+    set_ticks(task, item_ticks(task))                      # what is ticked now stays ticked
     if task.get("repeat"):
         task.pop("repeat")                                 # done_day stays, so on/off never counts a day twice
     else:
@@ -603,6 +687,10 @@ _day = {"now": date.today().isoformat()}
 
 
 def complete_task(task):
+    left = items_left(task)
+    if left:                                               # a list is completed only when every item is ticked
+        notify("List not finished", f"{left} item{'s' if left > 1 else ''} left. Tick everything first.")
+        return
     if task.get("repeat"):                                 # done for today, back tomorrow
         mark_today(task, True)
         return
@@ -741,6 +829,12 @@ def load_font(size, weight="regular"):
         _font_cache[key] = (ImageFont.truetype(p, int(size)) if p
                             else ImageFont.load_default(int(size)))
     return _font_cache[key]
+
+
+def cut(lines, most):
+    """At most `most` lines; the last one ends in an ellipsis if something was left out."""
+    lines = lines or [""]
+    return lines if len(lines) <= most else lines[:most - 1] + [lines[most - 1].rstrip() + "\u2026"]
 
 
 def wrap(text, font, maxw):
@@ -1550,24 +1644,25 @@ class Card(Layered):
             hf = load_font(round(s["size"] * 1.32 * S), ui_weight(True))
             ha, hd = hf.getmetrics()
             hlh = int((ha + hd) * 1.1)
-            for line in wrap(display_text(self.task["text"]), hf, cw - tx - hp) or [""]:
+            for line in cut(wrap(display_text(self.task["text"]), hf, cw - tx - hp), 3):
                 rows.append((0, line, hf, hlh, ha, 0))
             items = task_items(self.task)
-            prefix_w = px(20) if kind == "bullets" else int(f.getlength(f"{len(items)}.")) + px(10)
+            prefix_w, most = px(27), 3 if len(items) <= 10 else 2    # every item stays visible, to be ticked
             for n, item in enumerate(items, 1):
                 marks.append((len(rows), n))
-                for k, line in enumerate(wrap(display_text(item), f, cw - tx - hp - prefix_w) or [""]):
-                    rows.append((prefix_w, line, f, lh, asc, px(9) if (n == 1 and k == 0) else 0))
+                for k, line in enumerate(cut(wrap(display_text(item), f, cw - tx - hp - prefix_w), most)):
+                    rows.append((prefix_w, line, f, lh, asc, (px(9) if n == 1 else px(5)) if k == 0 else 0))
         else:
             rows = [(0, line, f, lh, asc, 0) for line in wrap(display_text(self.task["text"]), f, cw - tx - hp)]
-        cap = 18 if is_list else 12
-        if len(rows) > cap:
+        cap = 12
+        if len(rows) > cap and not is_list:
             rows = rows[:cap]
             last = rows[-1]
             rows[-1] = (last[0], last[1].rstrip() + "\u2026") + last[2:]
-            marks = [m for m in marks if m[0] < cap]
         repeat, done = bool(self.task.get("repeat")), done_today(self.task)
-        box, foot = px(16), px(28) if repeat else 0          # repeating cards: a line with a small box
+        ticks = item_ticks(self.task)
+        left = ticks.count(False)
+        box, foot = px(16), px(28) if repeat or ticks else 0     # last line: progress, or a small box
         total = sum(r[3] + r[5] for r in rows) + foot
         ch = max(px(54), 2 * vp + total)
         big, pad, W, H = make_card_base(cw, ch, radius, th)
@@ -1581,14 +1676,20 @@ class Card(Layered):
             dc = ys[0] + int(asc * 0.62)
             bd.ellipse(((pad + hp) * SS, (dc - dot // 2) * SS, (pad + hp + dot) * SS,
                         (dc + dot // 2 + dot % 2) * SS), fill=acc)
-        elif kind == "bullets":
-            rad = max(2, px(3))
-            for ri, _n in marks:
-                cx, cy = pad + tx + px(5), ys[ri] + int(asc * 0.62)
-                bd.ellipse(((cx - rad) * SS, (cy - rad) * SS, (cx + rad) * SS, (cy + rad) * SS), fill=acc)
+        self.item_hits, circ = [], px(17)
+        for (ri, _n), on in zip(marks, ticks):               # a circle to tick in front of every item
+            x0, y0 = pad + tx, ys[ri] + int(asc * 0.62) - circ // 2
+            self.item_hits.append((x0 - px(8), y0 - px(4), x0 + circ + px(6), y0 + circ + px(4)))
+            bd.ellipse((x0 * SS, y0 * SS, (x0 + circ) * SS - 1, (y0 + circ) * SS - 1), fill=GREEN if on else None,
+                       outline=GREEN if on else acc, width=max(SS, int(px(1.5) * SS)))
+            if on:
+                bd.line([((x0 + circ * a) * SS, (y0 + circ * b) * SS) for a, b in ((.28, .53), (.44, .69), (.73, .34))],
+                        fill="#FFFFFF", width=px(2) * SS, joint="curve")
         self.box_hit = None
-        if repeat:
+        show_box = bool(foot) and not left                   # a list gets its box once every item is ticked
+        if foot:
             bx, by = pad + hp, y + foot - box
+        if show_box:
             self.box_hit = (bx - px(6), by - px(6), pad + cw - hp, by + box + px(6))
             bd.rounded_rectangle((bx * SS, by * SS, (bx + box) * SS - 1, (by + box) * SS - 1), radius=px(5) * SS,
                                  fill=GREEN if done else None, outline=GREEN if done else mix(th["sub"], th["card"], .6),
@@ -1598,18 +1699,35 @@ class Card(Layered):
                         fill="#FFFFFF", width=px(2) * SS, joint="curve")
         body = big.resize((W, H), Image.LANCZOS)
         d = ImageDraw.Draw(body)
-        if repeat:
-            d.text((bx + box + px(9), by + box / 2), "Done today" if done else "Repeats daily",
+        if foot:
+            if left:
+                note = f"{len(ticks) - left} of {len(ticks)} done" + (" \u00b7 repeats daily" if repeat else "")
+            elif done:
+                note = "Done today"
+            elif ticks:
+                note = "All done \u00b7 " + ("tick for today" if repeat else "mark as completed")
+            else:
+                note = "Repeats daily"
+            d.text((bx + (box + px(9) if show_box else 0), by + box / 2), note,
                    font=load_font(round(12 * S), ui_weight(False)), fill=GREEN if done else th["sub"], anchor="lm")
         ink = mix(th["sub"], th["card"], .8) if done else th["text"]
         if marks:                                            # thin rule between headline and items
             ry = ys[marks[0][0]] - px(5)
             d.line((pad + tx, ry, pad + cw - hp, ry), fill=th["border"], width=1)
+        struck = {ri: on for (ri, _n), on in zip(marks, ticks)}
+        off, item_on = mix(th["sub"], th["card"], .8), False
         for i, (indent, line, font, _lh, _asc, _gap) in enumerate(rows):
-            d.text((pad + tx + indent, ys[i]), line, font=font, fill=ink)
+            item_on = struck.get(i, item_on)
+            d.text((pad + tx + indent, ys[i]), line, font=font, fill=off if item_on else ink)
+            if item_on and line:
+                ly = ys[i] + int(_asc * 0.64)
+                d.line((pad + tx + indent, ly, pad + tx + indent + int(font.getlength(line)), ly), fill=off,
+                       width=max(1, px(1)))
         if kind == "numbers":
-            for ri, n in marks:
-                d.text((pad + tx, ys[ri]), f"{n}.", font=f, fill=acc)
+            nf = load_font(round(10 * S), "bold")
+            for (ri, n), on in zip(marks, ticks):
+                if not on:
+                    d.text((pad + tx + circ / 2, ys[ri] + int(asc * 0.62)), str(n), font=nf, fill=acc, anchor="mm")
         self.alpha = int(255 * s["opacity"] / 100)
         self.set_image(compose_shadow(body, pad, cw, ch, radius))
 
@@ -1644,11 +1762,19 @@ class Card(Layered):
     def release(self):
         if not self.dragging:                              # a plain click: two of them edit the card
             cx, cy = cursor()
+            for i, (x0, y0, x1, y1) in enumerate(self.item_hits):   # the circle in front of a list item
+                if not card_menu and x0 <= cx - self.x <= x1 and y0 <= cy - self.y <= y1:
+                    self.last_click = 0.0
+                    toggle_item(self.task, i)
+                    return
             if self.box_hit and not card_menu:             # the small box: done for today, or not
                 x0, y0, x1, y1 = self.box_hit
                 if x0 <= cx - self.x <= x1 and y0 <= cy - self.y <= y1:
                     self.last_click = 0.0
-                    mark_today(self.task, not done_today(self.task))
+                    if self.task.get("repeat"):
+                        mark_today(self.task, not done_today(self.task))
+                    else:
+                        complete_task(self.task)
                     return
             now = time.time()
             if now - self.last_click < 0.45 and not card_menu:
@@ -1661,8 +1787,9 @@ class Card(Layered):
         inside = target.contains(*cursor())
         apply_layers()                                     # the dragged card goes back to its layer
         if inside:
-            target.drop()
-            if self.task.get("repeat"):                    # it stays, so put it back where it was
+            stays = items_left(self.task) > 0               # an unfinished list is not completed
+            target.dismiss() if stays else target.drop()
+            if stays or self.task.get("repeat"):           # it stays, so put it back where it was
                 self.move(self.ox, self.oy)
             complete_task(self.task)
         else:
@@ -2350,8 +2477,8 @@ class ListEditor:
         self.head.bind("<Return>", lambda e: self.focus_row(0))
         self.head.bind("<Down>", lambda e: self.focus_row(0))
         self.head.bind("<Escape>", lambda e: self.cancel())
-        for text in task_items(task):
-            self.add_row(text, layout=False)
+        for text, on in zip(task_items(task), item_ticks(task)):
+            self.add_row(text, layout=False).done = on
         self.add_row("", layout=False)
         self.pill = (0, 0, 0, 0)
         self.relayout(first=True)
@@ -2368,6 +2495,7 @@ class ListEditor:
     def add_row(self, text="", layout=True):
         th = self.th
         r = _Row()
+        r.done = False
         r.var = tk.StringVar(value=text)
         r.label = tk.Label(self.win, font=self.f_pre, bg=th["card"], fg=self.acc, anchor="w")
         r.entry = tk.Entry(self.win, textvariable=r.var, font=self.f_item, bd=0, relief="flat", bg=th["card"],
@@ -2559,10 +2687,14 @@ class ListEditor:
             return
         t = self.task
         head = self.head_var.get().strip()
-        items = [r.var.get().strip() for r in self.rows if r.var.get().strip()]
+        rows = [(r.var.get().strip(), r.done) for r in self.rows if r.var.get().strip()][: self.MAX_ITEMS]
+        items = [text for text, _on in rows]
         t["text"] = (head or str(t["text"]))[:300]
         if items:
-            t["items"] = items[: self.MAX_ITEMS]
+            t["items"] = items
+            if done_today(t) and not all(on for _text, on in rows):      # a new item: today is open again
+                mark_today(t, False)
+            set_ticks(t, [on for _text, on in rows])
         else:                                              # no items typed: it is just a normal task again
             t.pop("kind", None)
             t.pop("items", None)

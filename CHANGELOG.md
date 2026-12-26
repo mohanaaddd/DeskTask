@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.0
+### New
+- **Tick off list items.** Every item in a bullet or numbered list has a circle. Click it to mark that item done, click again to undo. The card shows how many are done.
+- **Finish the list, then complete it.** Once every item is ticked, a box appears to mark the whole list as completed (or drop the card on the green check). An unfinished list cannot be completed. Lists that repeat daily start with nothing ticked every day.
+- **Arrange follows your layout.** If most cards are above and under each other, they line up in a column. If most are beside each other, they line up in a row.
+
 ## 1.1.1
 ### New
 - **Repeat daily.** Right-click a card and choose *Repeat daily*. Tick its small box, or drop it on the green check, when you are done. The card stays and is open again after midnight.

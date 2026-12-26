@@ -23,6 +23,8 @@
 - **Satisfying to finish.** Drag a card onto the animated green check button to complete it.
 - **Fast to add.** Press **Ctrl+Alt+N** from anywhere and type.
 - **Repeat daily.** Right-click a card to make it repeat. Tick it when you are done, and it is open again after midnight.
+- **Lists you can tick.** Turn a card into a bullet or numbered list and tick each item. When everything is ticked, mark the whole list as completed.
+- **Arrange in one click.** Cards line up in a column or a row, whichever is closer to how you placed them.
 - **Safe to delete.** Right-click a card and confirm. Deleted tasks wait in the Deleted tab, so you can restore them.
 - **See your progress.** A weekly chart (Saturday to Friday) shows how many tasks you finished each day.
 - **Made to look good.** Rounded cards, soft shadows, six themes, five accent colors, four font weights, adjustable size and opacity.
