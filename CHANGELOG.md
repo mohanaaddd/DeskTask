@@ -2,9 +2,12 @@
 
 ## 1.2.0
 ### New
-- **Tick off list items.** Every item in a bullet or numbered list has a circle. Click it to mark that item done, click again to undo. The card shows how many are done.
-- **Finish the list, then complete it.** Once every item is ticked, a box appears to mark the whole list as completed (or drop the card on the green check). An unfinished list cannot be completed. Lists that repeat daily start with nothing ticked every day.
+- **Mark list items as done.** Click an item in a bullet or numbered list to cross it out, click it again to undo.
+- **Finish the list, then complete it.** Once every item is crossed out you can drop the card on the green check. An unfinished list cannot be completed. Lists that repeat daily start fresh every day.
 - **Arrange follows your layout.** If most cards are above and under each other, they line up in a column. If most are beside each other, they line up in a row.
+- **Change a card's width.** Move the pointer over a card and a small white line appears at its right edge. Drag it to make the card wider or narrower, double-click it for the normal width.
+### Improved
+- **Smoother everywhere.** Cards, windows and menus are drawn several times faster, animations follow the clock instead of counting frames, saving no longer makes the app wait for the disk, and text size changes live while you slide.
 
 ## 1.1.1
 ### New

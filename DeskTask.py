@@ -8,11 +8,11 @@ Cards:                             drag anywhere; drop on the green check to com
 """
 import tkinter as tk
 import tkinter.font as tkfont
-import atexit, collections, ctypes, faulthandler, json, re, shutil, threading, math, os, queue, sys, time, traceback, uuid
+import atexit, collections, ctypes, faulthandler, functools, json, shutil, threading, math, os, queue, sys, time, traceback, uuid
 from ctypes import wintypes as W_
 from datetime import date, datetime, timedelta
 import winreg
-from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 import pystray
 
 
@@ -63,6 +63,7 @@ for _k, _t in THEMES.items():
 GREEN, RED = "#30D158", "#FF453A"
 SS = 4          # supersampling for cards (smooth edges and text)
 PANEL_SS = 3    # supersampling for the Tasks / Customize windows
+CARD_W, CARD_MIN, CARD_MAX = 300, 180, 700      # card width: default, narrowest, widest
 PAD = 30        # shadow margin around windows (logical px)
 
 WEIGHTS = ("regular", "semibold", "bold", "extra")
@@ -217,17 +218,53 @@ def load_state():
     return False
 
 
-def save():
+_disk = {"text": None, "worker": None, "lock": threading.Lock(), "wake": threading.Event()}
+
+
+def write_file(text):
     try:
         os.makedirs(DATA_DIR, exist_ok=True)
         tmp = FILE + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(state, f)
+            f.write(text)
             f.flush()
             os.fsync(f.fileno())
         if os.path.exists(FILE):
             shutil.copyfile(FILE, FILE + ".bak")               # keep the last good copy
         os.replace(tmp, FILE)
+    except Exception:
+        log_exc()
+
+
+def _disk_worker():
+    while True:
+        _disk["wake"].wait()
+        _disk["wake"].clear()
+        with _disk["lock"]:
+            text, _disk["text"] = _disk["text"], None
+            if text is not None:
+                write_file(text)
+
+
+def save():
+    """Saves in the background: waiting for the disk would make clicks and animations stutter."""
+    try:
+        _disk["text"] = json.dumps(state)
+        if _disk["worker"] is None:
+            _disk["worker"] = threading.Thread(target=_disk_worker, daemon=True)
+            _disk["worker"].start()
+        _disk["wake"].set()
+    except Exception:
+        log_exc()
+
+
+def save_now():
+    """Saves and waits until it is on disk (closing the app, Windows shutting down)."""
+    try:
+        text = json.dumps(state)
+        with _disk["lock"]:
+            _disk["text"] = None
+            write_file(text)
     except Exception:
         log_exc()
 
@@ -270,9 +307,17 @@ def today_count():
     return int(state["history"].get(date.today().isoformat(), 0))
 
 
+def card_width(task):
+    """A card's own width in logical pixels (drag its right edge to change it)."""
+    try:
+        return min(CARD_MAX, max(CARD_MIN, int(task.get("w") or CARD_W)))
+    except (TypeError, ValueError):
+        return CARD_W
+
+
 def card_rect(task):
     c = cards.get(task["id"])
-    w, h = (c.w - 2 * c.pad, c.h - 2 * c.pad) if c else (px(300), px(60))
+    w, h = (c.w - 2 * c.pad, c.h - 2 * c.pad) if c else (px(card_width(task)), px(60))
     return (task["x"], task["y"], w, h)
 
 
@@ -688,8 +733,8 @@ _day = {"now": date.today().isoformat()}
 
 def complete_task(task):
     left = items_left(task)
-    if left:                                               # a list is completed only when every item is ticked
-        notify("List not finished", f"{left} item{'s' if left > 1 else ''} left. Tick everything first.")
+    if left:                                               # a list is completed only when every item is done
+        notify("List not finished", f"{left} item{'s' if left > 1 else ''} left. Click each one to mark it done first.")
         return
     if task.get("repeat"):                                 # done for today, back tomorrow
         mark_today(task, True)
@@ -831,12 +876,6 @@ def load_font(size, weight="regular"):
     return _font_cache[key]
 
 
-def cut(lines, most):
-    """At most `most` lines; the last one ends in an ellipsis if something was left out."""
-    lines = lines or [""]
-    return lines if len(lines) <= most else lines[:most - 1] + [lines[most - 1].rstrip() + "\u2026"]
-
-
 def wrap(text, font, maxw):
     lines = []
     for para in text.split("\n"):
@@ -914,7 +953,7 @@ class Gfx:
         self.hits.append((x + self.ox, y + self.ox, w, h, kind, cb))
 
     def result(self):
-        img = self.img.resize((self.W, self.H), Image.LANCZOS)
+        img = self.img.resize((self.W, self.H), Image.BOX)       # exact average: as smooth, much faster
         d = ImageDraw.Draw(img)
         for x, y, s, size, fill, bold, anchor in self.texts:
             d.text((round((x + self.ox) * S), round((y + self.ox) * S)), s,
@@ -922,28 +961,44 @@ class Gfx:
         return img
 
 
-def compose_shadow(final, pad, cw, ch, radius, offset=4, blur=9, alpha=55):
-    W, H = final.size
-    sh = Image.new("L", (W, H), 0)
-    ImageDraw.Draw(sh).rounded_rectangle(
-        (pad, pad + px(offset), pad + cw - 1, pad + px(offset) + ch - 1), radius=radius, fill=alpha)
-    sh = sh.filter(ImageFilter.GaussianBlur(px(blur)))
-    shadow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    shadow.putalpha(sh)
-    return Image.alpha_composite(shadow, final)
-
-
-def compose_shadow_multi(final, rects, offset=4, blur=9, alpha=55):
-    """Soft shadow under several rounded rectangles (x, y, w, h, radius, all in final pixels)."""
-    W, H = final.size
-    sh = Image.new("L", (W, H), 0)
+@functools.lru_cache(maxsize=24)
+def shadow_layer(size, rects, offset, blur, alpha):
+    """Soft shadow under rounded rectangles (x, y, w, h, radius, all in final pixels)."""
+    sh = Image.new("L", size, 0)
     d = ImageDraw.Draw(sh)
     for x, y, w, h, r in rects:
         d.rounded_rectangle((x, y + px(offset), x + w - 1, y + px(offset) + h - 1), radius=r, fill=alpha)
-    sh = sh.filter(ImageFilter.GaussianBlur(px(blur)))
-    shadow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    shadow.putalpha(sh)
-    return Image.alpha_composite(shadow, final)
+    shadow = Image.new("RGBA", size, (0, 0, 0, 0))
+    shadow.putalpha(sh.filter(ImageFilter.GaussianBlur(px(blur))))
+    return shadow
+
+
+def compose_shadow_multi(final, rects, offset=4, blur=9, alpha=55):
+    return Image.alpha_composite(shadow_layer(final.size, tuple(rects), offset, blur, alpha), final)
+
+
+def compose_shadow(final, pad, cw, ch, radius, offset=4, blur=9, alpha=55):
+    return compose_shadow_multi(final, [(pad, pad, cw, ch, radius)], offset, blur, alpha)
+
+
+@functools.lru_cache(maxsize=48)
+def card_shell(ch, radius, fill, border):
+    """An empty card of this height, with its shadow, as narrow as possible: (image, left part, right part)."""
+    pad, side = px(PAD), px(PAD) + px(44)
+    cw = 2 * (side - pad) + 1
+    big, _pad, W, H = make_card_base(cw, ch, radius, {"card": fill, "border": border})
+    return compose_shadow(big.resize((W, H), Image.LANCZOS), pad, cw, ch, radius), side
+
+
+def card_body(cw, ch, radius, th):
+    """An empty card of any width: the narrow one with its middle column stretched."""
+    shell, side = card_shell(ch, radius, th["card"], th["border"])
+    W, H = cw + 2 * px(PAD), shell.height
+    body = Image.new("RGBA", (W, H))
+    body.paste(shell.crop((0, 0, side, H)), (0, 0))
+    body.paste(shell.crop((side, 0, side + 1, H)).resize((W - 2 * side, H), Image.NEAREST), (side, 0))
+    body.paste(shell.crop((side + 1, 0, 2 * side + 1, H)), (W - side, 0))
+    return body
 
 
 def make_card_base(cw, ch, radius, th):
@@ -1162,7 +1217,7 @@ def set_setting(key, value, final=True):
     if key == "opacity":
         for c in cards.values():
             c.apply_opacity()
-    elif final:
+    elif final or key == "size":                            # drawing is fast enough to follow the slider
         for c in cards.values():
             c.draw()
         if key == "above":
@@ -1258,6 +1313,7 @@ user32.DefWindowProcW.argtypes = [W_.HWND, W_.UINT, W_.WPARAM, W_.LPARAM]
 user32.DefWindowProcW.restype = ctypes.c_ssize_t
 user32.LoadCursorW.argtypes = [W_.HINSTANCE, ctypes.c_void_p]
 user32.LoadCursorW.restype = W_.HANDLE
+user32.SetCursor.argtypes = [W_.HANDLE]
 user32.RegisterClassW.argtypes = [ctypes.POINTER(WNDCLASSW)]
 user32.CreateWindowExW.argtypes = [W_.DWORD, W_.LPCWSTR, W_.LPCWSTR, W_.DWORD, ctypes.c_int,
                                    ctypes.c_int, ctypes.c_int, ctypes.c_int, W_.HWND,
@@ -1289,6 +1345,8 @@ def dispatch(hwnd, msg, delta):
     try:
         if msg == 0x0201:                       # WM_LBUTTONDOWN
             obj.on_press()
+        elif msg == 0x0200:                     # WM_MOUSEMOVE
+            obj.on_hover()
         elif msg == 0x0205:                     # WM_RBUTTONUP
             obj.on_rpress()
         elif msg == 0x020A:                     # WM_MOUSEWHEEL
@@ -1306,8 +1364,19 @@ pending = collections.deque()
 
 def _wndproc(hwnd, msg, wp, lp):
     if msg in (0x0011, 0x0016):                 # WM_QUERYENDSESSION / WM_ENDSESSION: Windows is shutting down
-        save()
+        save_now()
         return 1 if msg == 0x0011 else 0
+    if msg == 0x0020 and (lp & 0xFFFF) == 1 and hwnd in windows:      # WM_SETCURSOR: arrows at a card's edge
+        try:
+            if windows[hwnd].over_edge():
+                user32.SetCursor(user32.LoadCursorW(None, ctypes.c_void_p(32644)))
+                return 1
+        except Exception:
+            pass
+    if msg == 0x0200 and hwnd in windows and not (pending and pending[-1][:2] == (hwnd, msg)):
+        if not windows[hwnd].hovering:
+            pending.append((hwnd, msg, 0))
+        return 0
     # The native callback does nothing but queue the event (no Tk or Python-heavy work here).
     if msg in (0x0201, 0x0205, 0x020A, 0x0312, 0x8001) and hwnd in windows:
         delta = ((wp >> 16) & 0xFFFF)
@@ -1392,6 +1461,28 @@ def timer_resolution(fine):
         pass
 
 
+def animate(duration, frame, done=None):
+    """Calls frame(k) with k from 0 to 1 by the clock, so a late frame never slows an animation down.
+    frame returns False to stop early."""
+    timer_resolution(True)
+    t0 = time.perf_counter()
+
+    def step():
+        k = min(1.0, (time.perf_counter() - t0) / duration)
+        go = False
+        try:
+            go = frame(k) is not False
+        except Exception:
+            log_exc()
+        if go and k < 1:
+            root.after(8, step)
+            return
+        timer_resolution(False)
+        if go and done:
+            done()
+    step()
+
+
 def move_many(items):
     """Moves several windows (window, x, y) in ONE call, so Windows redraws them together."""
     items = [(w, int(x), int(y)) for w, x, y in items]
@@ -1423,7 +1514,7 @@ class Layered:
         windows[self.hwnd] = self
         self.x = self.y = self.w = self.h = 0
         self.alpha = 255
-        self.mem = self.bmp = self.old = None
+        self.mem = self.bmp = self.old = self.bits = None
 
     def exclude_from_peek(self):
         try:                                               # DWMWA_EXCLUDED_FROM_PEEK
@@ -1433,6 +1524,10 @@ class Layered:
 
     def on_press(self): pass
     def on_rpress(self): pass
+    hovering = False
+
+    def on_hover(self): pass
+    def over_edge(self): return False
     def on_wheel(self, delta): pass
     def on_hotkey(self): pass
     def on_wake(self): pass
@@ -1442,13 +1537,16 @@ class Layered:
             gdi32.SelectObject(self.mem, self.old)
             gdi32.DeleteObject(self.bmp)
             gdi32.DeleteDC(self.mem)
-            self.mem = self.bmp = self.old = None
+            self.mem = self.bmp = self.old = self.bits = None
 
     def set_image(self, img):
         w, h = img.size
-        r, g, b, a = img.split()
-        data = Image.merge("RGBA", (ImageChops.multiply(b, a), ImageChops.multiply(g, a),
-                                    ImageChops.multiply(r, a), a)).tobytes()    # premultiplied BGRA
+        data = img.convert("RGBa").tobytes("raw", "BGRa")      # premultiplied BGRA
+        if self.mem and (w, h) == (self.w, self.h):            # same size: just replace the pixels
+            gdi32.GdiFlush()
+            ctypes.memmove(self.bits, data, len(data))
+            self.push()
+            return
         bmi = BITMAPINFOHEADER(40, w, -h, 1, 32, 0, w * h * 4, 0, 0, 0, 0)
         bits = ctypes.c_void_p()
         screen = user32.GetDC(None)
@@ -1467,7 +1565,7 @@ class Layered:
         old = gdi32.SelectObject(dc, bmp)
         user32.ReleaseDC(None, screen)
         self._free()
-        self.mem, self.bmp, self.old, self.w, self.h = dc, bmp, old, w, h
+        self.mem, self.bmp, self.old, self.bits, self.w, self.h = dc, bmp, old, bits.value, w, h
         self.push()
 
     def push(self):
@@ -1545,17 +1643,16 @@ class Target(Layered):
         self.seq_id += 1
         sid = self.seq_id
 
-        def step(i):
+        def frame(k):
             if sid != self.seq_id:                               # a newer animation took over
-                return
-            if i >= len(seq):
-                if on_done:
-                    on_done()
-                return
-            params, alpha = seq[i]
-            self.set_frame(params, alpha)
-            root.after(16, lambda: step(i + 1))
-        step(0)
+                return False
+            i = min(len(seq) - 1, int(k * len(seq)))
+            if i != last[0]:
+                last[0] = i
+                self.set_frame(*seq[i])
+            return True
+        last = [-1]
+        animate(len(seq) * 0.016, frame, on_done)
 
     def place(self, x, y):
         left, top, right, bottom = work_area(x, y)
@@ -1599,7 +1696,8 @@ class Card(Layered):
     def __init__(self, task):
         super().__init__()
         self.task, self.dragging, self.pad, self.lifted = task, False, px(PAD), False
-        self.editing, self.last_click = False, 0.0
+        self.editing, self.last_click, self.last_item = False, 0.0, None
+        self.grip, self.grip_id, self.hovering, self.resizing, self.last_edge = 0.0, 0, False, False, 0.0
         self.exclude_from_peek()
         self.draw()
         if task.get("x") is None:
@@ -1635,7 +1733,7 @@ class Card(Layered):
         f = load_font(round(s["size"] * S), s["weight"])
         asc, desc = f.getmetrics()
         lh = int((asc + desc) * 1.12)
-        cw, hp, vp, dot, radius = px(300), px(18), px(16), px(8), px(18)
+        cw, hp, vp, dot, radius = px(card_width(self.task)), px(18), px(16), px(8), px(18)
         kind = self.task.get("kind", "task")
         is_list = kind in ("bullets", "numbers")
         tx = hp if is_list else hp + dot + px(12)
@@ -1644,92 +1742,166 @@ class Card(Layered):
             hf = load_font(round(s["size"] * 1.32 * S), ui_weight(True))
             ha, hd = hf.getmetrics()
             hlh = int((ha + hd) * 1.1)
-            for line in cut(wrap(display_text(self.task["text"]), hf, cw - tx - hp), 3):
+            for line in wrap(display_text(self.task["text"]), hf, cw - tx - hp) or [""]:
                 rows.append((0, line, hf, hlh, ha, 0))
             items = task_items(self.task)
-            prefix_w, most = px(27), 3 if len(items) <= 10 else 2    # every item stays visible, to be ticked
+            prefix_w = px(20) if kind == "bullets" else int(f.getlength(f"{len(items)}.")) + px(10)
             for n, item in enumerate(items, 1):
                 marks.append((len(rows), n))
-                for k, line in enumerate(cut(wrap(display_text(item), f, cw - tx - hp - prefix_w), most)):
-                    rows.append((prefix_w, line, f, lh, asc, (px(9) if n == 1 else px(5)) if k == 0 else 0))
+                for k, line in enumerate(wrap(display_text(item), f, cw - tx - hp - prefix_w) or [""]):
+                    rows.append((prefix_w, line, f, lh, asc, px(9) if (n == 1 and k == 0) else 0))
         else:
             rows = [(0, line, f, lh, asc, 0) for line in wrap(display_text(self.task["text"]), f, cw - tx - hp)]
-        cap = 12
-        if len(rows) > cap and not is_list:
+        cap = 18 if is_list else 12
+        if is_list and len(rows) > cap:                      # long list: shorten items, but show every one
+            ends = [ri for ri, _n in marks[1:]] + [len(rows)]
+            head = rows[:marks[0][0]] if marks else rows
+            short, starts = head[:3], []
+            for (ri, n), end in zip(marks, ends):
+                part = rows[ri:end]
+                starts.append((len(short), n))
+                if len(part) > 2:
+                    part = [part[0], (part[1][0], part[1][1].rstrip() + "\u2026") + part[1][2:]]
+                short += part
+            rows, marks = short, starts
+        elif len(rows) > cap:
             rows = rows[:cap]
             last = rows[-1]
             rows[-1] = (last[0], last[1].rstrip() + "\u2026") + last[2:]
         repeat, done = bool(self.task.get("repeat")), done_today(self.task)
-        ticks = item_ticks(self.task)
-        left = ticks.count(False)
-        box, foot = px(16), px(28) if repeat or ticks else 0     # last line: progress, or a small box
+        box, foot = px(16), px(28) if repeat else 0          # repeating cards: a line with a small box
         total = sum(r[3] + r[5] for r in rows) + foot
         ch = max(px(54), 2 * vp + total)
-        big, pad, W, H = make_card_base(cw, ch, radius, th)
+        pad = px(PAD)
+        body = card_body(cw, ch, radius, th)
         y, ys = pad + (ch - total) // 2, []
         for r in rows:
             y += r[5]
             ys.append(y)
             y += r[3]
+        ox, oy = pad + hp - px(4), pad                       # only this strip needs smooth shapes
+        big = Image.new("RGBA", (px(28) * SS, ch * SS), (0, 0, 0, 0))
         bd = ImageDraw.Draw(big)
         if not is_list:
             dc = ys[0] + int(asc * 0.62)
-            bd.ellipse(((pad + hp) * SS, (dc - dot // 2) * SS, (pad + hp + dot) * SS,
-                        (dc + dot // 2 + dot % 2) * SS), fill=acc)
-        self.item_hits, circ = [], px(17)
-        for (ri, _n), on in zip(marks, ticks):               # a circle to tick in front of every item
-            x0, y0 = pad + tx, ys[ri] + int(asc * 0.62) - circ // 2
-            self.item_hits.append((x0 - px(8), y0 - px(4), x0 + circ + px(6), y0 + circ + px(4)))
-            bd.ellipse((x0 * SS, y0 * SS, (x0 + circ) * SS - 1, (y0 + circ) * SS - 1), fill=GREEN if on else None,
-                       outline=GREEN if on else acc, width=max(SS, int(px(1.5) * SS)))
-            if on:
-                bd.line([((x0 + circ * a) * SS, (y0 + circ * b) * SS) for a, b in ((.28, .53), (.44, .69), (.73, .34))],
-                        fill="#FFFFFF", width=px(2) * SS, joint="curve")
+            x0, y0 = pad + hp - ox, dc - dot // 2 - oy
+            bd.ellipse((x0 * SS, y0 * SS, (x0 + dot) * SS, (y0 + dot) * SS), fill=acc)
+        elif kind == "bullets":
+            rad = max(2, px(3))
+            for ri, _n in marks:
+                cx, cy = pad + tx + px(5) - ox, ys[ri] + int(asc * 0.62) - oy
+                bd.ellipse(((cx - rad) * SS, (cy - rad) * SS, (cx + rad) * SS, (cy + rad) * SS), fill=acc)
         self.box_hit = None
-        show_box = bool(foot) and not left                   # a list gets its box once every item is ticked
-        if foot:
+        if repeat:
             bx, by = pad + hp, y + foot - box
-        if show_box:
             self.box_hit = (bx - px(6), by - px(6), pad + cw - hp, by + box + px(6))
-            bd.rounded_rectangle((bx * SS, by * SS, (bx + box) * SS - 1, (by + box) * SS - 1), radius=px(5) * SS,
+            lx, ly = bx - ox, by - oy
+            bd.rounded_rectangle((lx * SS, ly * SS, (lx + box) * SS - 1, (ly + box) * SS - 1), radius=px(5) * SS,
                                  fill=GREEN if done else None, outline=GREEN if done else mix(th["sub"], th["card"], .6),
                                  width=max(SS, int(px(1.6) * SS)))
             if done:
-                bd.line([((bx + box * a) * SS, (by + box * b) * SS) for a, b in ((.26, .53), (.44, .71), (.75, .31))],
+                bd.line([((lx + box * a) * SS, (ly + box * b) * SS) for a, b in ((.26, .53), (.44, .71), (.75, .31))],
                         fill="#FFFFFF", width=px(2) * SS, joint="curve")
-        body = big.resize((W, H), Image.LANCZOS)
+        if not is_list or kind == "bullets" or repeat:
+            body.alpha_composite(big.resize((px(28), ch), Image.LANCZOS), (ox, oy))
         d = ImageDraw.Draw(body)
-        if foot:
-            if left:
-                note = f"{len(ticks) - left} of {len(ticks)} done" + (" \u00b7 repeats daily" if repeat else "")
-            elif done:
-                note = "Done today"
-            elif ticks:
-                note = "All done \u00b7 " + ("tick for today" if repeat else "mark as completed")
-            else:
-                note = "Repeats daily"
-            d.text((bx + (box + px(9) if show_box else 0), by + box / 2), note,
+        if repeat:
+            d.text((bx + box + px(9), by + box / 2), "Done today" if done else "Repeats daily",
                    font=load_font(round(12 * S), ui_weight(False)), fill=GREEN if done else th["sub"], anchor="lm")
         ink = mix(th["sub"], th["card"], .8) if done else th["text"]
         if marks:                                            # thin rule between headline and items
             ry = ys[marks[0][0]] - px(5)
             d.line((pad + tx, ry, pad + cw - hp, ry), fill=th["border"], width=1)
-        struck = {ri: on for (ri, _n), on in zip(marks, ticks)}
-        off, item_on = mix(th["sub"], th["card"], .8), False
+        ticks = [False] * len(marks) if done else item_ticks(self.task)
+        struck, off, on = {m[0]: v for m, v in zip(marks, ticks)}, mix(th["sub"], th["card"], .8), False
+        ends = [m[0] for m in marks[1:]] + [len(rows)]
+        self.item_hits = [(pad, ys[m[0]], pad + cw, ys[e - 1] + lh) for m, e in zip(marks, ends)]
         for i, (indent, line, font, _lh, _asc, _gap) in enumerate(rows):
-            item_on = struck.get(i, item_on)
-            d.text((pad + tx + indent, ys[i]), line, font=font, fill=off if item_on else ink)
-            if item_on and line:
+            on = struck.get(i, on)
+            d.text((pad + tx + indent, ys[i]), line, font=font, fill=off if on else ink)
+            if on and line:                                  # a finished item is crossed out
                 ly = ys[i] + int(_asc * 0.64)
                 d.line((pad + tx + indent, ly, pad + tx + indent + int(font.getlength(line)), ly), fill=off,
                        width=max(1, px(1)))
         if kind == "numbers":
-            nf = load_font(round(10 * S), "bold")
-            for (ri, n), on in zip(marks, ticks):
-                if not on:
-                    d.text((pad + tx + circ / 2, ys[ri] + int(asc * 0.62)), str(n), font=nf, fill=acc, anchor="mm")
+            for ri, n in marks:
+                d.text((pad + tx, ys[ri]), f"{n}.", font=f, fill=acc)
         self.alpha = int(255 * s["opacity"] / 100)
-        self.set_image(compose_shadow(body, pad, cw, ch, radius))
+        self.body = body
+        self.present()
+
+    def present(self):
+        """Shows the card, with the small white resize line at its right edge while the pointer is over it."""
+        if self.grip <= 0:
+            self.set_image(self.body)
+            return
+        w, h, k, a = px(4), px(26), 4, self.grip
+        mark = Image.new("RGBA", ((w + 2) * k, (h + 2) * k), (0, 0, 0, 0))
+        d = ImageDraw.Draw(mark)                              # the faint rim keeps it visible on white cards
+        d.rounded_rectangle((0, 0, mark.width - 1, mark.height - 1), radius=mark.width // 2, fill=(0, 0, 0, int(80 * a)))
+        d.rounded_rectangle((k, k, mark.width - 1 - k, mark.height - 1 - k), radius=w * k // 2,
+                            fill=(255, 255, 255, int(255 * a)))
+        img = self.body.copy()
+        img.alpha_composite(mark.resize((w + 2, h + 2), Image.LANCZOS),
+                            (img.width - self.pad - w - px(4), (img.height - h) // 2 - 1))
+        self.set_image(img)
+
+    # the resize line fades in while the pointer is over the card
+    def over_card(self):
+        cx, cy = cursor()
+        return (self.pad <= cx - self.x < self.w - self.pad and self.pad <= cy - self.y < self.h - self.pad
+                and user32.WindowFromPoint(W_.POINT(cx, cy)) == self.hwnd)
+
+    def over_edge(self):
+        cx, cy = cursor()
+        right = self.x + self.w - self.pad
+        return right - px(12) <= cx < right + px(4) and self.pad <= cy - self.y < self.h - self.pad
+
+    def on_hover(self):
+        if not self.hovering and self.over_card():
+            self.hovering = True
+            self.fade_grip(1.0)
+            self.hover_loop()
+
+    def hover_loop(self):
+        if self.hwnd not in windows:
+            return
+        if self.resizing or self.dragging or (not self.editing and self.over_card()):
+            root.after(60, self.hover_loop)
+            return
+        self.hovering = False
+        self.fade_grip(0.0)
+
+    def fade_grip(self, to):
+        self.grip_id += 1
+        gid, a0 = self.grip_id, self.grip
+
+        def frame(k):
+            if gid != self.grip_id or self.hwnd not in windows:
+                return False
+            self.grip = a0 + (to - a0) * ease_out(k)
+            self.present()
+        animate(0.14, frame)
+
+    def resize_tick(self):
+        """Dragging the right edge: the card follows the pointer and its text wraps again."""
+        if self.hwnd not in windows:
+            timer_resolution(False)
+            return
+        if not (user32.GetAsyncKeyState(0x01) & 0x8000):
+            timer_resolution(False)
+            self.resizing = self.dragging = False
+            x, y = self.clamp(self.x + self.pad, self.y + self.pad)
+            self.task["x"], self.task["y"] = x, y
+            if (x - self.pad, y - self.pad) != (self.x, self.y):     # it grew past the edge of the screen
+                self.move(x - self.pad, y - self.pad)
+            save()
+            return
+        new = min(CARD_MAX, max(CARD_MIN, round(self.start_w + (cursor()[0] - self.sx) / S)))
+        if new != card_width(self.task):
+            self.task["w"] = new
+            self.draw()
+        root.after(8, self.resize_tick)
 
     def apply_opacity(self):
         self.set_alpha(255 * state["settings"]["opacity"] / 100)
@@ -1741,13 +1913,36 @@ class Card(Layered):
         self.sx, self.sy = cursor()
         self.ox, self.oy = self.x, self.y
         self.dragging = False
+        if self.task.get("status") == "active" and self.over_edge():
+            now = time.time()
+            if now - self.last_edge < 0.45:                    # double-click the edge: normal width again
+                self.last_edge = 0.0
+                if self.task.pop("w", None):
+                    self.draw()
+                    save()
+                return
+            self.last_edge, self.start_w = now, card_width(self.task)
+            self.resizing = self.dragging = True               # nothing else may move it meanwhile
+            timer_resolution(True)
+            self.resize_tick()
+            return
+        timer_resolution(True)
+        self.last_at = None
         self.tick()
 
     def tick(self):
+        if self.hwnd not in windows:
+            timer_resolution(False)
+            return
         if not (user32.GetAsyncKeyState(0x01) & 0x8000):        # left button released
+            timer_resolution(False)
             self.release()
             return
         cx, cy = cursor()
+        if (cx, cy) == self.last_at:                            # the pointer did not move: nothing to do
+            root.after(8, self.tick)
+            return
+        self.last_at = (cx, cy)
         if not self.dragging and abs(cx - self.sx) + abs(cy - self.sy) > px(4):
             self.dragging = True
             bring_front(self)
@@ -1762,17 +1957,28 @@ class Card(Layered):
     def release(self):
         if not self.dragging:                              # a plain click: two of them edit the card
             cx, cy = cursor()
-            for i, (x0, y0, x1, y1) in enumerate(self.item_hits):   # the circle in front of a list item
-                if not card_menu and x0 <= cx - self.x <= x1 and y0 <= cy - self.y <= y1:
-                    self.last_click = 0.0
+            for i, (x0, y0, x1, y1) in enumerate(self.item_hits):   # a list item: done, or open again
+                if not card_menu and x0 <= cx - self.x <= x1 and y0 <= cy - self.y < y1:
+                    now = time.time()
+                    twice = self.last_item == i and now - self.last_click < 0.45
+                    if not twice:
+                        self.was_done = done_today(self.task)
                     toggle_item(self.task, i)
+                    if twice:
+                        if self.was_done:
+                            mark_today(self.task, True)
+                        self.last_click = 0.0                 # double-click: the two ticks cancel out, edit it
+                        self.edit()
+                    else:
+                        self.last_click, self.last_item = now, i
                     return
+            self.last_item = None
             if self.box_hit and not card_menu:             # the small box: done for today, or not
                 x0, y0, x1, y1 = self.box_hit
                 if x0 <= cx - self.x <= x1 and y0 <= cy - self.y <= y1:
                     self.last_click = 0.0
-                    if self.task.get("repeat"):
-                        mark_today(self.task, not done_today(self.task))
+                    if done_today(self.task):
+                        mark_today(self.task, False)
                     else:
                         complete_task(self.task)
                     return
@@ -1810,13 +2016,8 @@ class Card(Layered):
             CardMenu(self)
 
     def fade_out(self):
-        def fade(a):
-            if a <= 12:
-                self.destroy()
-                return
-            self.set_alpha(a)
-            root.after(16, lambda: fade(a - 30))
-        fade(self.alpha)
+        a0 = self.alpha
+        animate(0.16, lambda k: self.set_alpha(a0 * (1 - k)), self.destroy)
 
 
 # ================================================================== windows (panels)
@@ -1880,13 +2081,16 @@ class Panel(Layered):
                     if not self.closed and self._gen == gen:
                         self.render()
                 elif kind == "drag":
+                    timer_resolution(True)
                     self.drag_loop(cb)
                 elif kind == "move":
+                    timer_resolution(True)
                     self.move_loop(cx, cy, self.x, self.y)
                 return
 
     def move_loop(self, sx, sy, ox, oy):
         if self.closed or not (user32.GetAsyncKeyState(0x01) & 0x8000):
+            timer_resolution(False)
             return
         cx, cy = cursor()
         self.move(ox + cx - sx, oy + cy - sy)
@@ -1894,11 +2098,13 @@ class Panel(Layered):
 
     def drag_loop(self, cb):
         if self.closed:
+            timer_resolution(False)
             return
         down = user32.GetAsyncKeyState(0x01) & 0x8000
         lx = (cursor()[0] - self.x) / S
         changed = cb(lx, not down)
         if not down:
+            timer_resolution(False)
             self.render()
             return
         if changed:
@@ -2448,7 +2654,7 @@ class ListEditor:
         self.task, self.card = task, cards.get(task["id"])
         self.kind = task.get("kind", "bullets")
         self.th, self.acc, self.closed, self.born = th, accent(), False, time.time()
-        self.cw, self.hp, self.vp = px(300), px(18), px(14)
+        self.cw, self.hp, self.vp = px(card_width(task)), px(18), px(14)
         self.ew = self.cw - 2 * self.hp
         self.f_head = tkfont.Font(family=TK_FONT, size=-round(s["size"] * 1.32 * S), weight="bold")
         self.f_item = tkfont.Font(family=TK_FONT, size=-round(s["size"] * S), weight=tk_weight())
@@ -2609,17 +2815,17 @@ class ListEditor:
 
     def render_bg(self):
         th, acc = self.th, self.acc
-        lw, lh = 300, self.body_h / S
+        lw, lh = card_width(self.task), self.body_h / S
         g = Gfx(lw + 2 * PAD, lh + 2 * PAD, 3, origin=PAD)
         g.rrect(0, 0, lw, lh, 18, fill=th["card"], outline=th["border"])
-        g.line([(18, 14 + self.head_h / S + 1), (282, 14 + self.head_h / S + 1)], 1, th["border"])
+        g.line([(18, 14 + self.head_h / S + 1), (lw - 18, 14 + self.head_h / S + 1)], 1, th["border"])
         g.text(18, lh - 14 - 17, "Enter = next line", 11, th["sub"])
         pw_, ph_ = 92, 34
         px_, py_ = lw - 18 - pw_, lh - 14 - ph_
         g.rrect(px_, py_, pw_, ph_, 17, fill=acc)
         g.text(px_ + pw_ / 2, py_ + ph_ / 2, "Save", 14, "#FFFFFF", bold=True, anchor="mm")
         self.pill = (px_, py_, pw_, ph_)
-        pad, cwf, chf = px(PAD), px(lw), int(self.body_h)
+        pad, cwf, chf = px(PAD), self.cw, int(self.body_h)
         self.bg.set_image(compose_shadow(g.result(), pad, cwf, chf, px(18)))
         self.bg.move(self.bx - pad, self.by - pad)
 
@@ -3025,7 +3231,7 @@ def run():
     except Exception:
         pass
     fresh = not load_state()                # True only the very first time DeskTask ever runs
-    atexit.register(save)
+    atexit.register(save_now)
     root = tk.Tk()
     root.withdraw()
     root.report_callback_exception = lambda *a: log_exc()
